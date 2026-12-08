@@ -22,10 +22,13 @@ email-validator==2.2.0
 # missing-dep failures.
 python-multipart==0.0.20
 
-# --- PDF Reports (Sprint 13.2) ---
+# --- PDF & XLSX Reports / Analytics (Phase 3, Phase 4 & Sprint 13.2) ---
 reportlab==4.2.5
 Pillow==10.4.0
 cryptography==43.0.3
+numpy==2.4.4
+pandas==2.3.3
+openpyxl==3.1.5
 
 # --- Monitoring (Sprint 8 Part 2) ---
 # Prometheus client library. The backend exposes request / latency /
