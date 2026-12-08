@@ -14,7 +14,7 @@ from app.schemas.analytics_v1 import (
     BusinessMetrics,
     TrendPoint,
 )
-from app.services.health_score_service import HealthScoreService
+from app.services.health_score_service import HealthScoreService, has_registered_website
 
 
 class AnalyticsV1Service:
@@ -47,8 +47,8 @@ class AnalyticsV1Service:
         comp_pct = round((completed / total) * 100)
 
         # Metrics computation
-        dp = business.digital_presence
-        digital_readiness = 80 if dp and dp.has_website else 45
+        has_website = has_registered_website(business.digital_presence)
+        digital_readiness = 80 if has_website else 45
         operational_maturity = 85 if emp >= 15 else (70 if emp >= 5 else 50)
         market_presence = 75 if years >= 3 else 55
         customer_reach = 80 if rev >= 250000.0 else 60
@@ -105,7 +105,7 @@ class AnalyticsV1Service:
         else:
             weaknesses.append("Lean team size constraining scale")
 
-        if dp and dp.has_website:
+        if has_website:
             strengths.append("Active digital presence and web channel")
         else:
             opportunities.append("Expand online presence with e-commerce & web portal")

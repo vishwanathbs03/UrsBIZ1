@@ -20,7 +20,13 @@ from __future__ import annotations
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.models.business import Business
+from app.models.digital_presence import DigitalPresence
 from app.services.business_service import BusinessService
+
+
+def has_registered_website(dp: DigitalPresence | None) -> bool:
+    """Return True when DigitalPresence specifies a non-empty website_url."""
+    return bool(dp is not None and dp.website_url and dp.website_url.strip())
 
 
 class BusinessHealthReport(BaseModel):
@@ -117,7 +123,7 @@ class HealthScoreService:
         has_presence = False
         if dp is not None:
             if (
-                (dp.website_url and dp.website_url.strip())
+                has_registered_website(dp)
                 or (dp.linkedin_url and dp.linkedin_url.strip())
                 or dp.has_ecommerce
                 or dp.uses_digital_marketing

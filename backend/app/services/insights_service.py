@@ -19,7 +19,7 @@ from app.schemas.insights import (
     BusinessInsightsResponse,
     IndustryComparisonData,
 )
-from app.services.health_score_service import HealthScoreService
+from app.services.health_score_service import HealthScoreService, has_registered_website
 
 
 class InsightsService:
@@ -39,7 +39,7 @@ class InsightsService:
         curr_year = datetime.now(tz=timezone.utc).year
         est_year = business.established_year or curr_year
         years = max(0, curr_year - est_year)
-        dp = business.digital_presence
+        has_website = has_registered_website(business.digital_presence)
 
         health = HealthScoreService.compute(business)
         health_sc = health.score
@@ -57,7 +57,7 @@ class InsightsService:
             positives.append(f"Strong overall business health score of {health_sc}/100.")
         if rev >= 200000.0:
             positives.append("Annual revenue exceeds micro-enterprise baseline threshold.")
-        if dp and dp.has_website:
+        if has_website:
             positives.append("Active digital presence with registered domain.")
         if not positives:
             positives.append("Business structure is established and fully registered.")
@@ -68,7 +68,7 @@ class InsightsService:
             risks.append("Revenue baseline presents cash flow sensitivity.")
         if emp <= 2:
             risks.append("Low employee headcount increases operational key-person dependency.")
-        if not dp or not dp.has_website:
+        if not has_website:
             risks.append("Missing digital web channel limits inbound customer acquisition.")
         if not risks:
             risks.append("Market competition in primary operating industry.")
@@ -78,7 +78,7 @@ class InsightsService:
             "Automate core business processes to increase operational efficiency by 15%",
             "Apply for eligible government MSME subsidies and credit guarantee schemes",
         ]
-        if not dp or not dp.has_website:
+        if not has_website:
             opps.append("Launch dedicated web portal and e-commerce channel")
 
         # 5. Industry Comparison
