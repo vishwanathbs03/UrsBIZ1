@@ -1,7 +1,10 @@
 """Health check endpoints."""
 
-from fastapi import APIRouter, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Response, status
 
+from app.config.settings import get_settings
+from app.middleware.auth_deps import get_current_user
+from app.models.user import User
 from app.monitoring.health import health_live, health_ready
 from app.schemas.health import HealthResponse
 from app.services.continuity_service import (
@@ -61,6 +64,14 @@ def get_continuity_status() -> SystemContinuityStatus:
     response_model=SystemContinuityStatus,
     summary="Simulate a subsystem outage or disaster drill",
 )
-def simulate_continuity_drill(req: ContinuitySimulationRequest) -> SystemContinuityStatus:
+def simulate_continuity_drill(
+    req: ContinuitySimulationRequest,
+    current_user: User = Depends(get_current_user),
+) -> SystemContinuityStatus:
     """Execute a simulated failure action to verify platform-wide graceful degradation."""
+    if get_settings().is_production:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Continuity simulation drills are disabled in production.",
+        )
     return ContinuityService.simulate_action(req.action)

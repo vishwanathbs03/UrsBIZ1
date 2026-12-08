@@ -48,7 +48,7 @@ from app.schemas.business_report import (
 from app.services.business_goal_service import BusinessGoalService
 from app.services.health_score_service import HealthScoreService
 from app.services.kpi_service import KpiService
-from app.services.report_storage_service import ReportStorageService
+from app.services.report_storage_service import ReportNotFoundError, ReportStorageService
 
 # --- PDF Setup with ReportLab ---
 from reportlab.lib import colors
@@ -1380,6 +1380,84 @@ class ReportExportService:
         wb.save(buf)
         return buf.getvalue()
 
+    def _render_report_bytes(
+        self,
+        business: Business,
+        *,
+        report_type: str,
+        start_date: date,
+        end_date: date,
+        file_format: str,
+        report_uid: str,
+        title_override: str | None = None,
+    ) -> tuple[str, str, dict[str, Any], ReportProvenance, bytes]:
+        """Collect deterministic evidence data and render binary bytes for PDF, CSV, or XLSX."""
+        title, findings, summary, tables, provenance, _ = self.collect_report_data(
+            business, report_type, start_date, end_date
+        )
+        report_title = title_override.strip() if title_override and title_override.strip() else title
+        period_str = f"{start_date.isoformat()} to {end_date.isoformat()}"
+
+        if file_format == "PDF":
+            file_bytes = self.render_pdf(
+                business, report_title, period_str, findings, summary, tables, provenance, report_uid
+            )
+        elif file_format == "CSV":
+            file_bytes = self.render_csv(
+                business, report_title, period_str, findings, summary, tables, provenance, report_uid
+            )
+        elif file_format == "XLSX":
+            file_bytes = self.render_xlsx(
+                business, report_title, period_str, findings, summary, tables, provenance, report_uid
+            )
+        else:
+            raise ValueError(f"Unsupported format: {file_format}")
+
+        return report_title, period_str, summary, provenance, file_bytes
+
+    def _regenerate_missing_report_bytes(
+        self,
+        business_id: int,
+        report: BusinessReport,
+    ) -> bytes:
+        """Deterministically regenerate a COMPLETED report when missing from ephemeral storage."""
+        if report.is_archived or (report.status or "").upper() != ReportStatus.COMPLETED.value:
+            raise ReportNotFoundError(
+                f"Report '{report.report_id}' is unavailable for regeneration."
+            )
+
+        business = self.db.query(Business).filter(Business.id == business_id).first()
+        if business is None:
+            raise ReportNotFoundError(f"Business '{business_id}' not found for report '{report.report_id}'.")
+
+        start_date, end_date, fmt = self.validate_parameters(
+            report.report_type, report.start_date, report.end_date, report.format
+        )
+        _, _, _, _, file_bytes = self._render_report_bytes(
+            business,
+            report_type=report.report_type,
+            start_date=start_date,
+            end_date=end_date,
+            file_format=fmt,
+            report_uid=report.report_id,
+            title_override=report.title,
+        )
+
+        # Best-effort re-populate ephemeral storage for subsequent downloads in the same worker.
+        try:
+            _, size_bytes, sha256 = self.storage.save_report_file(
+                business_id=business.id,
+                report_id=report.report_id,
+                file_format=fmt,
+                content=file_bytes,
+            )
+            report.file_size_bytes = size_bytes
+            report.checksum_sha256 = sha256
+        except OSError:
+            pass
+
+        return file_bytes
+
     # --- Generate & Save Report (Full Flow) ---
 
     def generate_report(
@@ -1393,30 +1471,17 @@ class ReportExportService:
         start_date, end_date, fmt = self.validate_parameters(
             req.report_type, req.start_date, req.end_date, req.format
         )
-
-        title, findings, summary, tables, provenance, coverage = self.collect_report_data(
-            business, req.report_type, start_date, end_date
-        )
-
-        report_title = req.title.strip() if req.title and req.title.strip() else title
-        period_str = f"{start_date.isoformat()} to {end_date.isoformat()}"
         report_uid = f"rep_{datetime.now(timezone.utc).strftime('%Y%m%d')}_{uuid.uuid4().hex[:8]}"
 
-        # Render format
-        if fmt == "PDF":
-            file_bytes = self.render_pdf(
-                business, report_title, period_str, findings, summary, tables, provenance, report_uid
-            )
-        elif fmt == "CSV":
-            file_bytes = self.render_csv(
-                business, report_title, period_str, findings, summary, tables, provenance, report_uid
-            )
-        elif fmt == "XLSX":
-            file_bytes = self.render_xlsx(
-                business, report_title, period_str, findings, summary, tables, provenance, report_uid
-            )
-        else:
-            raise ValueError(f"Unsupported format: {fmt}")
+        report_title, period_str, summary, provenance, file_bytes = self._render_report_bytes(
+            business,
+            report_type=req.report_type,
+            start_date=start_date,
+            end_date=end_date,
+            file_format=fmt,
+            report_uid=report_uid,
+            title_override=req.title,
+        )
 
         # Save to isolated tenant filesystem
         rel_path, size_bytes, sha256 = self.storage.save_report_file(
@@ -1582,11 +1647,19 @@ class ReportExportService:
         if report is None:
             raise ValueError(f"Report '{report_id_or_code}' not found or inaccessible for active business.")
 
+        if (report.status or "").upper() != ReportStatus.COMPLETED.value:
+            raise ValueError(
+                f"Report '{report_id_or_code}' is not completed (status={report.status})."
+            )
+
         if not report.file_path:
             raise ValueError("Report file path is missing or report generation failed.")
 
-        # Read binary file from secure storage
-        file_bytes = self.storage.read_report_file(business_id, report.file_path)
+        # Read binary file from secure storage; regenerate deterministically if ephemeral file was evicted.
+        try:
+            file_bytes = self.storage.read_report_file(business_id, report.file_path)
+        except ReportNotFoundError:
+            file_bytes = self._regenerate_missing_report_bytes(business_id, report)
 
         # Update download counters
         report.download_count += 1

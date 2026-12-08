@@ -949,3 +949,91 @@ def test_all_catalogue_report_types_preview_and_generation(db_session: Session, 
         assert gen_csv.status_code == 201, f"CSV generation failed for {r_type}: {gen_csv.text}"
         assert gen_csv.json()["status"] == "COMPLETED"
 
+
+def test_download_regenerates_missing_file_for_pdf_csv_xlsx(
+    db_session: Session, test_setup, client_a, tmp_path, monkeypatch
+):
+    """Completed reports missing from ephemeral disk regenerate cleanly for PDF, CSV, and XLSX."""
+    monkeypatch.setenv("REPORTS_STORAGE_DIR", str(tmp_path))
+
+    for fmt in ("PDF", "CSV", "XLSX"):
+        gen_resp = client_a.post(
+            "/api/v1/reports/generate",
+            json={"report_type": "executive_summary", "format": fmt},
+        )
+        assert gen_resp.status_code == 201
+        rep = gen_resp.json()
+        report_id = rep["report_id"]
+
+        db_row = (
+            db_session.query(BusinessReport)
+            .filter(BusinessReport.report_id == report_id)
+            .one()
+        )
+        stored_file = tmp_path / db_row.file_path
+        assert stored_file.is_file()
+
+        # Simulate ephemeral serverless container eviction
+        stored_file.unlink()
+        assert not stored_file.exists()
+
+        dl_resp = client_a.get(f"/api/v1/reports/{report_id}/download")
+        assert dl_resp.status_code == 200, f"Regeneration failed for {fmt}: {dl_resp.text}"
+        assert stored_file.is_file()
+
+        if fmt == "PDF":
+            assert dl_resp.content.startswith(b"%PDF-")
+            assert dl_resp.headers["content-type"].startswith("application/pdf")
+        elif fmt == "CSV":
+            text_out = dl_resp.content.decode("utf-8-sig")
+            assert test_setup["biz1"].legal_name in text_out
+        elif fmt == "XLSX":
+            wb = openpyxl.load_workbook(io.BytesIO(dl_resp.content))
+            assert "Summary" in wb.sheetnames
+
+        detail = client_a.get(f"/api/v1/reports/{report_id}").json()
+        assert detail["download_count"] == 1
+
+
+def test_download_missing_file_preserves_tenant_isolation_and_restrictions(
+    db_session: Session, test_setup, client_a, client_b, tmp_path, monkeypatch
+):
+    """Missing-file fallback must still enforce tenant ownership, status, archive, and path checks."""
+    monkeypatch.setenv("REPORTS_STORAGE_DIR", str(tmp_path))
+
+    gen_resp = client_a.post(
+        "/api/v1/reports/generate",
+        json={"report_type": "executive_summary", "format": "PDF"},
+    )
+    assert gen_resp.status_code == 201
+    report_id = gen_resp.json()["report_id"]
+
+    db_row = (
+        db_session.query(BusinessReport)
+        .filter(BusinessReport.report_id == report_id)
+        .one()
+    )
+    stored_file = tmp_path / db_row.file_path
+    stored_file.unlink()
+
+    # 1. Cross-tenant user still gets 404 even though file is missing
+    assert client_b.get(f"/api/v1/reports/{report_id}/download").status_code == 404
+
+    # 2. Failed or incomplete status is never regenerated
+    db_row.status = "FAILED"
+    db_session.commit()
+    assert client_a.get(f"/api/v1/reports/{report_id}/download").status_code == 404
+
+    # 3. Archived report is never regenerated
+    db_row.status = "COMPLETED"
+    db_row.is_archived = True
+    db_session.commit()
+    assert client_a.get(f"/api/v1/reports/{report_id}/download").status_code == 404
+
+    # 4. Path-traversal file_path still triggers 403 StorageSecurityError (no fallback)
+    db_row.is_archived = False
+    db_row.file_path = f"{test_setup['biz2'].id}/{report_id}.pdf"
+    db_session.commit()
+    assert client_a.get(f"/api/v1/reports/{report_id}/download").status_code == 403
+
+

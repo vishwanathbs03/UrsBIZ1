@@ -16,6 +16,7 @@ Verifies:
 from __future__ import annotations
 
 import time
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -23,6 +24,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
+from app.middleware.auth_deps import get_current_user
 from app.repositories.business_repository import BusinessRepository
 from app.schemas.dashboard import DashboardResponse
 from app.services.ai.providers.base import (
@@ -413,25 +415,76 @@ def test_api_get_continuity_health(client: TestClient):
     assert "can_write" in data
 
 
-def test_api_post_continuity_simulate_trip_and_reset(client: TestClient):
-    # 1. Trip circuit via REST
-    resp_trip = client.post("/api/v1/health/continuity/simulate", json={"action": "trip_ai_circuit"})
-    assert resp_trip.status_code == 200
-    data_trip = resp_trip.json()
-    assert data_trip["system_mode"] == "RULE_ENGINE_FALLBACK"
-    assert data_trip["ai_subsystem"]["circuit_breaker"] == "OPEN"
-
-    # 2. Reset circuit via REST
-    resp_reset = client.post("/api/v1/health/continuity/simulate", json={"action": "reset_ai_circuit"})
-    assert resp_reset.status_code == 200
-    data_reset = resp_reset.json()
-    assert data_reset["system_mode"] == "OPERATIONAL"
-    assert data_reset["ai_subsystem"]["circuit_breaker"] == "CLOSED"
+def test_api_post_continuity_simulate_requires_auth(client: TestClient):
+    resp = client.post("/api/v1/health/continuity/simulate", json={"action": "trip_ai_circuit"})
+    assert resp.status_code == 401
+    assert ContinuityService.get_status().system_mode == "OPERATIONAL"
 
 
-def test_api_post_continuity_simulate_invalid_action(client: TestClient):
-    resp = client.post("/api/v1/health/continuity/simulate", json={"action": "invalid_action"})
-    assert resp.status_code == 422  # Pydantic validation error for Literal
+def test_api_post_continuity_simulate_blocked_in_production(client: TestClient, monkeypatch):
+    monkeypatch.setattr(
+        "app.api.v1.endpoints.health.get_settings",
+        lambda: SimpleNamespace(is_production=True),
+    )
+    app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(
+        id=99, email="preview@example.com", is_active=True
+    )
+    try:
+        # Unauthenticated requests in production still reject at auth boundary
+        app.dependency_overrides.pop(get_current_user, None)
+        unauth_resp = client.post("/api/v1/health/continuity/simulate", json={"action": "trip_ai_circuit"})
+        assert unauth_resp.status_code == 401
+
+        # Authenticated requests in production reject with 403 and do not trip circuit
+        app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(
+            id=99, email="preview@example.com", is_active=True
+        )
+        prod_resp = client.post("/api/v1/health/continuity/simulate", json={"action": "trip_ai_circuit"})
+        assert prod_resp.status_code == 403
+        assert ContinuityService.get_status().system_mode == "OPERATIONAL"
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_api_post_continuity_simulate_trip_and_reset(client: TestClient, monkeypatch):
+    monkeypatch.setattr(
+        "app.api.v1.endpoints.health.get_settings",
+        lambda: SimpleNamespace(is_production=False),
+    )
+    app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(
+        id=1, email="continuity@example.com", is_active=True
+    )
+    try:
+        # 1. Trip circuit via REST
+        resp_trip = client.post("/api/v1/health/continuity/simulate", json={"action": "trip_ai_circuit"})
+        assert resp_trip.status_code == 200
+        data_trip = resp_trip.json()
+        assert data_trip["system_mode"] == "RULE_ENGINE_FALLBACK"
+        assert data_trip["ai_subsystem"]["circuit_breaker"] == "OPEN"
+
+        # 2. Reset circuit via REST
+        resp_reset = client.post("/api/v1/health/continuity/simulate", json={"action": "reset_ai_circuit"})
+        assert resp_reset.status_code == 200
+        data_reset = resp_reset.json()
+        assert data_reset["system_mode"] == "OPERATIONAL"
+        assert data_reset["ai_subsystem"]["circuit_breaker"] == "CLOSED"
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_api_post_continuity_simulate_invalid_action(client: TestClient, monkeypatch):
+    monkeypatch.setattr(
+        "app.api.v1.endpoints.health.get_settings",
+        lambda: SimpleNamespace(is_production=False),
+    )
+    app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(
+        id=1, email="continuity@example.com", is_active=True
+    )
+    try:
+        resp = client.post("/api/v1/health/continuity/simulate", json={"action": "invalid_action"})
+        assert resp.status_code == 422  # Pydantic validation error for Literal
+    finally:
+        app.dependency_overrides.clear()
 
 
 # --------------------------------------------------------------------------- #
