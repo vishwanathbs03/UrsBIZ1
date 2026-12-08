@@ -118,20 +118,20 @@ class AlertsService {
     if (params?.offset !== undefined) query.set("offset", String(params.offset));
 
     const qs = query.toString();
-    const endpoint = `/alerts${qs ? `?${qs}` : ""}`;
+    const endpoint = `/api/v1/alerts${qs ? `?${qs}` : ""}`;
     return apiClient.get<AlertListResponse>(endpoint);
   }
 
   async getAlertsSummary(): Promise<AlertSummaryResponse> {
-    return apiClient.get<AlertSummaryResponse>("/alerts/summary");
+    return apiClient.get<AlertSummaryResponse>("/api/v1/alerts/summary");
   }
 
   async evaluateAlerts(): Promise<unknown> {
-    return apiClient.post("/alerts/evaluate", {});
+    return apiClient.post("/api/v1/alerts/evaluate", {});
   }
 
   async getAlert(eventId: string): Promise<BusinessSignalItem> {
-    return apiClient.get<BusinessSignalItem>(`/alerts/${encodeURIComponent(eventId)}`);
+    return apiClient.get<BusinessSignalItem>(`/api/v1/alerts/${encodeURIComponent(eventId)}`);
   }
 
   async updateAlertStatus(
@@ -139,14 +139,14 @@ class AlertsService {
     payload: AlertStatusUpdate
   ): Promise<BusinessSignalItem> {
     return apiClient.patch<BusinessSignalItem>(
-      `/alerts/${encodeURIComponent(eventId)}/status`,
+      `/api/v1/alerts/${encodeURIComponent(eventId)}/status`,
       payload
     );
   }
 
   async getAlertHistory(eventId: string): Promise<AlertAuditHistoryItem[]> {
     return apiClient.get<AlertAuditHistoryItem[]>(
-      `/alerts/${encodeURIComponent(eventId)}/history`
+      `/api/v1/alerts/${encodeURIComponent(eventId)}/history`
     );
   }
 
@@ -155,7 +155,7 @@ class AlertsService {
     language: "en" | "kn" = "en"
   ): Promise<AlertExplainResponse> {
     return apiClient.post<AlertExplainResponse>(
-      `/alerts/${encodeURIComponent(eventId)}/explain`,
+      `/api/v1/alerts/${encodeURIComponent(eventId)}/explain`,
       { language }
     );
   }

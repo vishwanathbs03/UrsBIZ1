@@ -56,6 +56,8 @@ def _clear_auth_cookie(response: Response) -> None:
     response.delete_cookie(
         key=settings.cookie_name,
         path=settings.cookie_path,
+        secure=settings.cookie_secure,
+        httponly=settings.cookie_httponly,
         samesite=settings.cookie_samesite,
     )
 

@@ -73,10 +73,12 @@ export function ReportCatalogue({
   const [selectedCategory, setSelectedCategory] = useState<string>("all");
 
   const filteredCatalog = catalog.filter((item) => {
+    const query = search.toLowerCase();
     const matchesSearch =
-      item.title.toLowerCase().includes(search.toLowerCase()) ||
-      item.description.toLowerCase().includes(search.toLowerCase()) ||
-      item.target_audience.toLowerCase().includes(search.toLowerCase());
+      item.title.toLowerCase().includes(query) ||
+      item.description.toLowerCase().includes(query) ||
+      (item.target_audience ?? "").toLowerCase().includes(query) ||
+      item.category.toLowerCase().includes(query);
     const matchesCategory =
       selectedCategory === "all" || item.category === selectedCategory;
     return matchesSearch && matchesCategory;
@@ -157,20 +159,23 @@ export function ReportCatalogue({
                           {item.target_audience}
                         </span>
                         <div className="flex items-center gap-1">
-                          {item.supported_formats.map((fmt) => (
-                            <span
-                              key={fmt}
-                              className={`text-[10px] uppercase font-bold px-1.5 py-0.5 rounded ${
-                                fmt === "pdf"
-                                  ? "bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-900/50"
-                                  : fmt === "xlsx"
-                                  ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-900/50"
-                                  : "bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-200 dark:border-blue-900/50"
-                              }`}
-                            >
-                              {fmt}
-                            </span>
-                          ))}
+                          {item.supported_formats.map((fmt) => {
+                            const normFmt = fmt.toLowerCase();
+                            return (
+                              <span
+                                key={fmt}
+                                className={`text-[10px] uppercase font-bold px-1.5 py-0.5 rounded ${
+                                  normFmt === "pdf"
+                                    ? "bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-900/50"
+                                    : normFmt === "xlsx"
+                                    ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-900/50"
+                                    : "bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-200 dark:border-blue-900/50"
+                                }`}
+                              >
+                                {normFmt}
+                              </span>
+                            );
+                          })}
                         </div>
                       </div>
 
@@ -205,7 +210,11 @@ export function ReportCatalogue({
                     <div className="pt-3 border-t flex items-center justify-between gap-2 mt-auto">
                       <div className="flex items-center gap-1 text-[11px] text-muted-foreground">
                         <Clock className="w-3.5 h-3.5" />
-                        <span>~{item.estimated_generation_time_sec}s</span>
+                        <span>
+                          {item.estimated_generation_time_sec
+                            ? `~${item.estimated_generation_time_sec}s`
+                            : "On-demand"}
+                        </span>
                       </div>
                       <div className="flex items-center gap-2">
                         <Button

@@ -40,20 +40,37 @@ function cleanUrl(url: string): string {
   return url.trim().replace(/\/+$/, "").replace(/\/api\/v1$/, "");
 }
 
+function resolveAppUrl(): string {
+  const configured = process.env.NEXT_PUBLIC_APP_URL?.trim();
+  if (configured) {
+    return cleanUrl(configured);
+  }
+  const vercelHost =
+    process.env.VERCEL_PROJECT_PRODUCTION_URL?.trim() ||
+    process.env.VERCEL_URL?.trim();
+  if (vercelHost) {
+    const withProtocol = vercelHost.startsWith("http")
+      ? vercelHost
+      : `https://${vercelHost}`;
+    return cleanUrl(withProtocol);
+  }
+  return DEFAULTS.appUrl;
+}
+
 export const env: EnvShape = {
   // In the browser, ALWAYS use empty string so requests are relative (same-origin proxy).
   // This keeps the auth cookie on the frontend domain and avoids cross-origin cookie drops.
   apiBaseUrl:
     typeof window !== "undefined"
       ? ""
-      : process.env.NEXT_PUBLIC_API_URL
-        ? cleanUrl(process.env.NEXT_PUBLIC_API_URL)
-        : process.env.NEXT_PUBLIC_API_BASE_URL
-          ? cleanUrl(process.env.NEXT_PUBLIC_API_BASE_URL)
-          : DEFAULTS.apiBaseUrl,
+      : process.env.BACKEND_URL
+        ? cleanUrl(process.env.BACKEND_URL)
+        : process.env.NEXT_PUBLIC_API_URL
+          ? cleanUrl(process.env.NEXT_PUBLIC_API_URL)
+          : process.env.NEXT_PUBLIC_API_BASE_URL
+            ? cleanUrl(process.env.NEXT_PUBLIC_API_BASE_URL)
+            : DEFAULTS.apiBaseUrl,
   appName:
     process.env.NEXT_PUBLIC_APP_NAME || DEFAULTS.appName,
-  appUrl: cleanUrl(
-    process.env.NEXT_PUBLIC_APP_URL || DEFAULTS.appUrl,
-  ),
+  appUrl: resolveAppUrl(),
 };

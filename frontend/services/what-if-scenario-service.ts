@@ -158,37 +158,37 @@ export interface ScenarioCompareResponse {
 export const whatIfScenarioService = {
   /** Run simulation in-memory without persisting. */
   async simulate(request: ScenarioSimulateRequest): Promise<SimulationResult> {
-    return apiClient.post<SimulationResult>("/scenarios/simulate", request);
+    return apiClient.post<SimulationResult>("/api/v1/scenarios/simulate", request);
   },
 
   /** Save a simulated scenario. */
   async save(request: ScenarioSaveRequest): Promise<ScenarioOut> {
-    return apiClient.post<ScenarioOut>("/scenarios", request);
+    return apiClient.post<ScenarioOut>("/api/v1/scenarios", request);
   },
 
   /** List all saved scenarios for active business. */
   async list(): Promise<ScenarioListResponse> {
-    return apiClient.get<ScenarioListResponse>("/scenarios");
+    return apiClient.get<ScenarioListResponse>("/api/v1/scenarios");
   },
 
   /** Retrieve a single saved scenario. */
   async get(id: number): Promise<ScenarioOut> {
-    return apiClient.get<ScenarioOut>(`/scenarios/${id}`);
+    return apiClient.get<ScenarioOut>(`/api/v1/scenarios/${id}`);
   },
 
   /** Update scenario metadata or parameters. */
   async update(id: number, request: ScenarioUpdateRequest): Promise<ScenarioOut> {
-    return apiClient.patch<ScenarioOut>(`/scenarios/${id}`, request);
+    return apiClient.patch<ScenarioOut>(`/api/v1/scenarios/${id}`, request);
   },
 
   /** Delete a saved scenario. */
   async delete(id: number): Promise<void> {
-    await apiClient.delete<void>(`/scenarios/${id}`);
+    await apiClient.delete<void>(`/api/v1/scenarios/${id}`);
   },
 
   /** Compare 2-3 saved scenarios side-by-side. */
   async compare(scenarioIds: number[]): Promise<ScenarioCompareResponse> {
-    return apiClient.post<ScenarioCompareResponse>("/scenarios/compare", {
+    return apiClient.post<ScenarioCompareResponse>("/api/v1/scenarios/compare", {
       scenario_ids: scenarioIds,
     });
   },

@@ -1,38 +1,22 @@
 /** @type {import('next').NextConfig} */
 
-// Backend URL used for the Next.js rewrites proxy and CSP.
-// Reads NEXT_PUBLIC_API_URL (or falls back to localhost:8001).
-// To use a different port or host, set NEXT_PUBLIC_API_URL in .env.local.
-const BACKEND_URL =
-  process.env.NEXT_PUBLIC_API_URL?.replace(/\/api\/v1\/?$/, "").replace(/\/$/, "") ||
-  "http://127.0.0.1:8001";
-
 const nextConfig = {
   reactStrictMode: true,
-  output: "standalone",
-
-  // Proxy API requests to backend — configurable via NEXT_PUBLIC_API_URL.
-  async rewrites() {
-    return [
-      {
-        source: "/api/v1/:path*",
-        destination: `${BACKEND_URL}/api/v1/:path*`,
-      },
-    ];
-  },
+  output: process.env.VERCEL ? undefined : "standalone",
 
   async headers() {
     const isDev = process.env.NODE_ENV !== "production";
 
-    // Build the connect-src value from the env-driven backend URL.
-    const backendHosts = new Set([
-      BACKEND_URL,
-      // Always include both localhost variants so dev machines using
-      // 127.0.0.1 or localhost interchangeably never hit a CSP block.
-      "http://localhost:8001",
-      "http://127.0.0.1:8001",
-    ]);
-    const connectSrc = `'self' ${[...backendHosts].join(" ")} ws://localhost:* ws://127.0.0.1:*`;
+    const connectSources = ["'self'"];
+    if (isDev) {
+      connectSources.push(
+        "http://localhost:8001",
+        "http://127.0.0.1:8001",
+        "ws://localhost:*",
+        "ws://127.0.0.1:*",
+      );
+    }
+    const connectSrc = connectSources.join(" ");
 
     return [
       {

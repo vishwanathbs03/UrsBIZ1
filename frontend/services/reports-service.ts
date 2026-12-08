@@ -25,6 +25,7 @@ export type ReportType =
   | "alerts_summary"
   | "goals_progress"
   | "data_quality_audit"
+  | "scenario_comparison"
   | "what_if_scenario_comparison";
 
 export type ReportCategory =
@@ -43,17 +44,20 @@ export type ReportCoverageStatus =
 
 export interface ReportCatalogItem {
   report_type: ReportType;
-  category: ReportCategory;
+  category: ReportCategory | string;
   title: string;
   description: string;
   supported_formats: ReportFileFormat[];
-  target_audience: string;
   required_data_sources: string[];
-  estimated_generation_time_sec: number;
+  target_audience?: string;
+  estimated_generation_time_sec?: number;
+  parameters_schema?: Record<string, unknown>;
+  is_available?: boolean;
 }
 
 export interface ReportCatalogResponse {
-  catalog: ReportCatalogItem[];
+  items: ReportCatalogItem[];
+  catalog?: ReportCatalogItem[];
   total_reports: number;
 }
 
@@ -132,9 +136,31 @@ export interface ReportHistoryResponse {
 class ReportsService {
   /**
    * Fetch catalogue of all available report types.
+   * Normalizes backend `items` (and optional `catalog`) shapes so UI components work consistently.
    */
   async getCatalog(): Promise<ReportCatalogResponse> {
-    return apiClient.get<ReportCatalogResponse>("/api/v1/reports/catalog");
+    const raw = await apiClient.get<ReportCatalogResponse>("/api/v1/reports/catalog");
+    const rawItems = Array.isArray(raw.items)
+      ? raw.items
+      : Array.isArray(raw.catalog)
+      ? raw.catalog
+      : [];
+    const normalizedItems: ReportCatalogItem[] = rawItems.map((item) => ({
+      ...item,
+      supported_formats: Array.isArray(item.supported_formats)
+        ? item.supported_formats.map((fmt) => fmt.toLowerCase() as ReportFileFormat)
+        : ["pdf", "csv", "xlsx"],
+      required_data_sources: Array.isArray(item.required_data_sources)
+        ? item.required_data_sources
+        : [],
+      target_audience: item.target_audience || item.category || "Business Owner",
+    }));
+    return {
+      ...raw,
+      items: normalizedItems,
+      catalog: normalizedItems,
+      total_reports: raw.total_reports ?? normalizedItems.length,
+    };
   }
 
   /**

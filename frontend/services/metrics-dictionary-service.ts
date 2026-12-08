@@ -72,18 +72,18 @@ export interface MetricDictionaryResponse {
 export const metricsDictionaryService = {
   /** Fetch all metrics in the dictionary, optionally filtered by category. */
   async listMetrics(category?: string): Promise<MetricDictionaryResponse> {
-    const url = category ? `/metrics?category=${encodeURIComponent(category)}` : "/metrics";
+    const url = category ? `/api/v1/metrics?category=${encodeURIComponent(category)}` : "/api/v1/metrics";
     return apiClient.get<MetricDictionaryResponse>(url);
   },
 
   /** Get detailed specification for a single metric. */
   async getMetric(metricKey: string): Promise<MetricDefinition> {
-    return apiClient.get<MetricDefinition>(`/metrics/${metricKey}`);
+    return apiClient.get<MetricDefinition>(`/api/v1/metrics/${metricKey}`);
   },
 
   /** Explore step-by-step arithmetic calculation for active business. */
   async exploreMetric(metricKey: string): Promise<MetricExplorerResult> {
-    return apiClient.get<MetricExplorerResult>(`/metrics/${metricKey}/explore`);
+    return apiClient.get<MetricExplorerResult>(`/api/v1/metrics/${metricKey}/explore`);
   },
 };
 

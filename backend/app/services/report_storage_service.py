@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import tempfile
 from pathlib import Path
 
 
@@ -32,10 +33,32 @@ class ReportStorageService:
     }
 
     def __init__(self, base_dir: str | None = None) -> None:
-        if base_dir is None:
-            base_dir = os.getenv("REPORTS_STORAGE_DIR", os.path.join("backend", "storage", "reports"))
-        self._base_path = Path(base_dir).resolve()
-        self._base_path.mkdir(parents=True, exist_ok=True)
+        if base_dir is not None:
+            self._base_path = Path(base_dir).resolve()
+            self._base_path.mkdir(parents=True, exist_ok=True)
+            return
+
+        configured = os.getenv("REPORTS_STORAGE_DIR", "").strip()
+        if configured:
+            self._base_path = Path(configured).resolve()
+            self._base_path.mkdir(parents=True, exist_ok=True)
+            return
+
+        # Vercel serverless functions mount the deployment bundle read-only;
+        # fall back to the OS temp directory when local storage is unavailable.
+        fallback_tmp = (Path(tempfile.gettempdir()) / "ursbiz_reports").resolve()
+        if os.getenv("VERCEL"):
+            self._base_path = fallback_tmp
+            self._base_path.mkdir(parents=True, exist_ok=True)
+            return
+
+        default_dir = Path(os.path.join("backend", "storage", "reports")).resolve()
+        try:
+            default_dir.mkdir(parents=True, exist_ok=True)
+            self._base_path = default_dir
+        except OSError:
+            self._base_path = fallback_tmp
+            self._base_path.mkdir(parents=True, exist_ok=True)
 
     @property
     def base_path(self) -> Path:

@@ -5,22 +5,30 @@ Loads the database URL from application settings and uses the SQLAlchemy
 in this milestone.
 """
 
+import os
 from logging.config import fileConfig
 
 from alembic import context
 from sqlalchemy import engine_from_config, pool
 
 from app.config.settings import get_settings
-from app.utils.database import Base
+from app.utils.database import Base, _normalize_db_url
 
 config = context.config
 
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
-# Inject runtime DB URL from settings.
+# Inject runtime DB URL from programmatic caller or settings (preferring unpooled URL for DDL/migrations).
 settings = get_settings()
-config.set_main_option("sqlalchemy.url", settings.database_url)
+caller_url = config.attributes.get("sqlalchemy_url") or config.get_main_option("sqlalchemy.url")
+migration_url = (
+    str(caller_url).strip()
+    if caller_url
+    else (os.getenv("DATABASE_URL_UNPOOLED", "").strip() or settings.database_url)
+)
+normalized_url = _normalize_db_url(migration_url)
+config.set_main_option("sqlalchemy.url", normalized_url.replace("%", "%%"))
 
 target_metadata = Base.metadata
 

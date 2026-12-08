@@ -111,7 +111,7 @@ class OpenAICompatibleProvider:
         self._client = http_client or httpx.Client(
             timeout=httpx.Timeout(self._timeout, connect=2.0)
         )
-        self._available: bool = self._ping() if self._api_key else False
+        self._available: bool = self.ping() if self._api_key else False
 
     # ---- protocol surface ---------------------------------------------- #
 

@@ -101,12 +101,12 @@ export interface DataQualityReportPayload {
 export const dataConfidenceService = {
   /** Fetch comprehensive data confidence dashboard and insight readiness matrix. */
   async getConfidence(): Promise<DataConfidenceCentreResponse> {
-    return apiClient.get<DataConfidenceCentreResponse>("/data-confidence");
+    return apiClient.get<DataConfidenceCentreResponse>("/api/v1/data-confidence");
   },
 
   /** Fetch exportable data quality and provenance audit report. */
   async getAuditReport(): Promise<DataQualityReportPayload> {
-    return apiClient.get<DataQualityReportPayload>("/data-confidence/report");
+    return apiClient.get<DataQualityReportPayload>("/api/v1/data-confidence/report");
   },
 };
 

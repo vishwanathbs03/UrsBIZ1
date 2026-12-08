@@ -91,7 +91,26 @@ def upgrade() -> None:
         ["business_id", "job_type"],
     )
 
-    # 2. Create PostgreSQL SECURITY DEFINER procedure public.record_transition_checkpoint
+    # 2. Ensure pgcrypto extension exists in extensions schema, then create
+    # PostgreSQL SECURITY DEFINER procedure public.record_transition_checkpoint
+    op.execute(
+        """
+        DO $$
+        BEGIN
+            CREATE SCHEMA IF NOT EXISTS extensions;
+            IF NOT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pgcrypto') THEN
+                CREATE EXTENSION pgcrypto WITH SCHEMA extensions;
+            ELSIF NOT EXISTS (
+                SELECT 1
+                FROM pg_extension e
+                JOIN pg_namespace n ON n.oid = e.extnamespace
+                WHERE e.extname = 'pgcrypto' AND n.nspname = 'extensions'
+            ) THEN
+                ALTER EXTENSION pgcrypto SET SCHEMA extensions;
+            END IF;
+        END $$;
+        """
+    )
     op.execute(
         """
         CREATE OR REPLACE FUNCTION public.record_transition_checkpoint(

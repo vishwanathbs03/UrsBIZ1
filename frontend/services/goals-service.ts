@@ -170,57 +170,57 @@ class GoalsService {
     if (params?.include_archived) query.set("include_archived", "true");
 
     const qs = query.toString();
-    const endpoint = `/goals${qs ? `?${qs}` : ""}`;
+    const endpoint = `/api/v1/goals${qs ? `?${qs}` : ""}`;
     return apiClient.get<BusinessGoalListResponse>(endpoint);
   }
 
   async createGoal(payload: BusinessGoalCreate): Promise<BusinessGoal> {
-    return apiClient.post<BusinessGoal>("/goals", payload);
+    return apiClient.post<BusinessGoal>("/api/v1/goals", payload);
   }
 
   async getGoal(goalId: number): Promise<BusinessGoal> {
-    return apiClient.get<BusinessGoal>(`/goals/${goalId}`);
+    return apiClient.get<BusinessGoal>(`/api/v1/goals/${goalId}`);
   }
 
   async updateGoal(goalId: number, payload: BusinessGoalUpdate): Promise<BusinessGoal> {
-    return apiClient.put<BusinessGoal>(`/goals/${goalId}`, payload);
+    return apiClient.put<BusinessGoal>(`/api/v1/goals/${goalId}`, payload);
   }
 
   async updateStatus(
     goalId: number,
     payload: BusinessGoalStatusUpdate
   ): Promise<BusinessGoal> {
-    return apiClient.post<BusinessGoal>(`/goals/${goalId}/status`, payload);
+    return apiClient.post<BusinessGoal>(`/api/v1/goals/${goalId}/status`, payload);
   }
 
   async recordProgress(
     goalId: number,
     payload: BusinessGoalManualProgress
   ): Promise<BusinessGoal> {
-    return apiClient.post<BusinessGoal>(`/goals/${goalId}/progress`, payload);
+    return apiClient.post<BusinessGoal>(`/api/v1/goals/${goalId}/progress`, payload);
   }
 
   async evaluateGoal(goalId: number): Promise<BusinessGoal> {
-    return apiClient.post<BusinessGoal>(`/goals/${goalId}/evaluate`, {});
+    return apiClient.post<BusinessGoal>(`/api/v1/goals/${goalId}/evaluate`, {});
   }
 
   async archiveGoal(
     goalId: number
   ): Promise<{ success: boolean; archived: boolean; goal_id: number }> {
     return apiClient.delete<{ success: boolean; archived: boolean; goal_id: number }>(
-      `/goals/${goalId}`
+      `/api/v1/goals/${goalId}`
     );
   }
 
   async getGoalHistory(goalId: number): Promise<BusinessGoalAudit[]> {
-    return apiClient.get<BusinessGoalAudit[]>(`/goals/${goalId}/history`);
+    return apiClient.get<BusinessGoalAudit[]>(`/api/v1/goals/${goalId}/history`);
   }
 
   async explainGoal(
     goalId: number,
     language: "en" | "kn" = "en"
   ): Promise<GoalAIExplanationResponse> {
-    return apiClient.post<GoalAIExplanationResponse>(`/goals/${goalId}/explain`, {
+    return apiClient.post<GoalAIExplanationResponse>(`/api/v1/goals/${goalId}/explain`, {
       language,
     });
   }

@@ -64,7 +64,7 @@ export function ReportExportCentreView({ onSwitchToPrintView }: ReportExportCent
         reportsService.getCatalog(),
         reportsService.getHistory(1, 20),
       ]);
-      setCatalog(catRes.catalog || []);
+      setCatalog(catRes.items ?? catRes.catalog ?? []);
       setHistory(histRes.items || []);
       setHistoryTotal(histRes.total || 0);
     } catch (err: any) {

@@ -156,7 +156,7 @@ export const forecastingService = {
     horizon: number = 4
   ): Promise<DemandForecastOverviewResponse> {
     return apiClient.get<DemandForecastOverviewResponse>(
-      `/forecasting/overview?interval=${interval}&horizon=${horizon}`
+      `/api/v1/forecasting/overview?interval=${interval}&horizon=${horizon}`
     );
   },
 
@@ -172,7 +172,7 @@ export const forecastingService = {
     const encoded = encodeURIComponent(productName);
     const idParam = productId ? `&product_id=${encodeURIComponent(productId)}` : "";
     return apiClient.get<ProductForecastDetailResponse>(
-      `/forecasting/product/${encoded}?interval=${interval}&horizon=${horizon}${idParam}`
+      `/api/v1/forecasting/product/${encoded}?interval=${interval}&horizon=${horizon}${idParam}`
     );
   },
 
@@ -180,6 +180,6 @@ export const forecastingService = {
    * Request grounded plain-language or AI explanation of verified forecast metrics.
    */
   async explainForecast(payload: ForecastExplainRequest): Promise<ForecastExplainResponse> {
-    return apiClient.post<ForecastExplainResponse>("/forecasting/explain", payload);
+    return apiClient.post<ForecastExplainResponse>("/api/v1/forecasting/explain", payload);
   },
 };

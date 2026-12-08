@@ -25,6 +25,8 @@ corrupted install) so the API can still come up.
 from collections.abc import Generator
 from contextlib import contextmanager
 import logging
+import os
+from pathlib import Path
 import threading
 from urllib.parse import urlparse
 
@@ -53,13 +55,19 @@ class Base(DeclarativeBase):
 from app import models as _models  # noqa: E402,F401  (registration side-effect)
 
 
+def _normalize_db_url(url: str) -> str:
+    """Normalize postgres:// and postgresql:// URIs to psycopg2 dialect."""
+    if url.startswith("postgres://"):
+        return url.replace("postgres://", "postgresql+psycopg2://", 1)
+    if url.startswith("postgresql://") and not url.startswith("postgresql+"):
+        return url.replace("postgresql://", "postgresql+psycopg2://", 1)
+    return url
+
+
 def _build_engine(url: str, echo: bool) -> Engine:
     """Build an engine with sensible per-driver settings."""
     settings = get_settings()
-    if url.startswith("postgres://"):
-        url = url.replace("postgres://", "postgresql+psycopg2://", 1)
-    elif url.startswith("postgresql://") and not url.startswith("postgresql+"):
-        url = url.replace("postgresql://", "postgresql+psycopg2://", 1)
+    url = _normalize_db_url(url)
     parsed = urlparse(url)
     connect_args: dict = {}
     is_sqlite = parsed.scheme.startswith("sqlite")
@@ -148,7 +156,7 @@ _bootstrap_done: set[str] = set()
 # ``alembic_version`` row; a mismatch means the operator forgot
 # to run ``alembic upgrade head`` (or vice versa) and we attempt
 # to bring the DB forward.
-EXPECTED_HEAD_REVISION = "20261107_0001"
+EXPECTED_HEAD_REVISION = "20261116_0003"
 
 # Tables that must exist for the schema to be considered
 # "complete" at the head revision. The list is a strict superset
@@ -173,6 +181,8 @@ EXPECTED_TABLES_AT_HEAD: tuple[str, ...] = (
     "sales_transactions",
     "recommendation_lifecycle",
     "recommendation_feedback",
+    "recommendation_version_history",
+    "business_personalization_settings",
     "business_data_provenance",
     "business_data_quality_audits",
     "idempotency_records",
@@ -192,7 +202,25 @@ EXPECTED_TABLES_AT_HEAD: tuple[str, ...] = (
     "integration_connections",
     "integration_sync_executions",
     "integration_audits",
+    "integration_devices",
+    "integration_device_nonces",
     "chat_feedback",
+    "ar_invoices",
+    "ar_invoice_lines",
+    "customer_payments",
+    "ar_payment_allocations",
+    "vendor_bills",
+    "vendor_bill_lines",
+    "vendor_payments",
+    "vendor_payment_allocations",
+    "audit_signing_public_keys",
+    "audit_signing_secrets",
+    "business_audit_chains",
+    "audit_reversal_nonces",
+    "ar_allocation_reversals",
+    "vendor_allocation_reversals",
+    "audit_transition_checkpoints",
+    "audit_worker_jobs",
 )
 
 
@@ -224,7 +252,13 @@ def get_missing_tables(engine: Engine | None = None) -> list[str]:
     return [t for t in EXPECTED_TABLES_AT_HEAD if t not in existing]
 
 
-def run_alembic_upgrade(target: str = "head") -> None:
+def _resolve_migration_url(default_url: str) -> str:
+    """Prefer direct unpooled URL for DDL/migrations when configured (e.g. Neon)."""
+    unpooled = os.getenv("DATABASE_URL_UNPOOLED", "").strip()
+    return _normalize_db_url(unpooled or default_url)
+
+
+def run_alembic_upgrade(target: str = "head", engine: Engine | None = None) -> None:
     """Run ``alembic upgrade`` programmatically against the
     module-level engine.
 
@@ -236,12 +270,27 @@ def run_alembic_upgrade(target: str = "head") -> None:
     from alembic import command
     from alembic.config import Config
 
-    from pathlib import Path
-    cfg_file = "migrations.ini" if Path("migrations.ini").exists() else "backend/migrations.ini"
+    backend_root = Path(__file__).resolve().parents[2]
+    if Path("migrations.ini").exists():
+        cfg_file = "migrations.ini"
+        script_loc = "migrations"
+    elif Path("backend/migrations.ini").exists():
+        cfg_file = "backend/migrations.ini"
+        script_loc = "backend/migrations"
+    else:
+        cfg_file = str(backend_root / "migrations.ini")
+        script_loc = str(backend_root / "migrations")
+
     cfg = Config(cfg_file)
-    if Path("backend/migrations").exists():
-        cfg.set_main_option("script_location", "backend/migrations")
-    cfg.set_main_option("sqlalchemy.url", _settings.database_url)
+    cfg.set_main_option("script_location", script_loc)
+    target_url = (
+        engine.url.render_as_string(hide_password=False)
+        if engine is not None
+        else _resolve_migration_url(_settings.database_url)
+    )
+    normalized = _normalize_db_url(target_url)
+    cfg.attributes["sqlalchemy_url"] = normalized
+    cfg.set_main_option("sqlalchemy.url", normalized.replace("%", "%%"))
     command.upgrade(cfg, target)
 
 
@@ -285,6 +334,13 @@ def bootstrap_schema(engine: Engine | None = None) -> bool:
         if key in _bootstrap_done:
             return False
 
+        # Fast-path check before taking any session-level advisory lock so
+        # serverless pooled connections (e.g. Neon PgBouncer) never touch
+        # session locks once migrations are already up to date.
+        if get_current_revision(eng) == EXPECTED_HEAD_REVISION and not get_missing_tables(eng):
+            _bootstrap_done.add(key)
+            return False
+
         # Cross-process lock — Postgres only. SQLAlchemy gives us a
         # connection per advisory-lock acquire so the lock is held
         # for the duration of the bootstrap work and released on
@@ -294,21 +350,45 @@ def bootstrap_schema(engine: Engine | None = None) -> bool:
         # and the alembic upgrade so a second worker cannot race
         # in between.
         if eng.dialect.name == "postgresql":
-            with eng.connect() as conn:
-                acquired = conn.execute(
-                    text("SELECT pg_try_advisory_lock(:k)"),
-                    {"k": _PG_BOOTSTRAP_ADVISORY_KEY},
-                ).scalar()
-                if not acquired:
-                    raise RuntimeError(
-                        "could not acquire pg_advisory_lock for schema bootstrap; "
-                        "another worker is already upgrading this database"
+            unpooled_url = os.getenv("DATABASE_URL_UNPOOLED", "").strip()
+            lock_eng = (
+                create_engine(_normalize_db_url(unpooled_url), future=True)
+                if (engine is None and unpooled_url)
+                else eng
+            )
+            try:
+                with lock_eng.connect() as conn:
+                    acquired = conn.execute(
+                        text("SELECT pg_try_advisory_lock(:k)"),
+                        {"k": _PG_BOOTSTRAP_ADVISORY_KEY},
+                    ).scalar()
+                    if not acquired:
+                        raise RuntimeError(
+                            "could not acquire pg_advisory_lock for schema bootstrap; "
+                            "another worker is already upgrading this database"
+                        )
+                    logger.info(
+                        "bootstrap_schema: acquired pg_advisory_lock key=%s",
+                        _PG_BOOTSTRAP_ADVISORY_KEY,
                     )
-                logger.info(
-                    "bootstrap_schema: acquired pg_advisory_lock key=%s",
-                    _PG_BOOTSTRAP_ADVISORY_KEY,
-                )
-                return _bootstrap_schema_inner(eng, conn)
+                    try:
+                        changed = _bootstrap_schema_inner(lock_eng, conn)
+                        _bootstrap_done.add(key)
+                        return changed
+                    finally:
+                        try:
+                            conn.execute(
+                                text("SELECT pg_advisory_unlock(:k)"),
+                                {"k": _PG_BOOTSTRAP_ADVISORY_KEY},
+                            )
+                        except Exception:
+                            logger.debug(
+                                "bootstrap_schema: pg_advisory_unlock skipped after connection close",
+                                exc_info=True,
+                            )
+            finally:
+                if lock_eng is not eng:
+                    lock_eng.dispose()
 
         return _bootstrap_schema_inner(eng, None)
 
@@ -355,6 +435,13 @@ def _bootstrap_schema_inner(eng: Engine, _pg_lock_conn) -> bool:
         EXPECTED_HEAD_REVISION,
         missing or "[]",
     )
-    run_alembic_upgrade("head")
+    run_alembic_upgrade("head", engine=eng)
+    still_missing = get_missing_tables(eng)
+    if still_missing:
+        logger.warning(
+            "bootstrap_schema: creating remaining ORM tables after migration: missing=%s",
+            still_missing,
+        )
+        Base.metadata.create_all(eng)
     _bootstrap_done.add(str(eng.url))
     return True
