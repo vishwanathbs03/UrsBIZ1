@@ -86,7 +86,7 @@ export function TrustBar({ label, confidence, className }: TrustBarProps) {
       <span className="truncate text-[11px] font-semibold uppercase tracking-wider">
         {text}
       </span>
-      {typeof confidence === "number" && confidence >= 0 && confidence <= 100 ? (
+      {label !== "calculated_by_ursbiz" && typeof confidence === "number" && confidence >= 0 && confidence <= 100 ? (
         <span
           aria-label={`Confidence ${confidence} of 100`}
           className="ml-auto shrink-0 rounded-full bg-background/40 px-2 py-0.5 text-[10px] font-medium tabular-nums"

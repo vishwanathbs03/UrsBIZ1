@@ -31,6 +31,7 @@ export interface ScenarioParameterIn {
   cogs_delta_pct?: number;
   opex_delta_inr?: number;
   dso_stretch_days?: number;
+  credit_sales_ratio?: number;
   lost_customer_id?: string | null;
   lost_customer_revenue_inr?: number | null;
   assumptions_overrides?: Record<string, number> | null;
@@ -40,7 +41,13 @@ export interface AssumptionItem {
   name: string;
   value: number | string;
   unit: string;
-  source: "Observed Fact" | "Industry Benchmark" | "User Override";
+  source:
+    | "Observed Fact"
+    | "Business Profile Declared"
+    | "Industry Benchmark"
+    | "User Override"
+    | "Planning Assumption (Editable)"
+    | "Planning Assumption (Hypothetical)";
   note: string;
 }
 
@@ -73,7 +80,18 @@ export interface SimulationResult {
   title: string;
   baseline_metrics: {
     has_sales_data?: boolean;
-    annual_revenue_inr: number;
+    observed_revenue_inr?: number | null;
+    declared_annual_revenue_inr?: number | null;
+    annual_revenue_inr: number | null;
+    hypothetical_monthly_run_rate_inr?: number | null;
+    is_hypothetical_run_rate?: boolean;
+    period_start?: string | null;
+    period_end?: string | null;
+    observation_period?: string;
+    data_coverage_days?: number;
+    coverage_classification?: string;
+    data_freshness?: string;
+    revenue_source?: string;
     monthly_revenue_inr: number;
     monthly_cogs_inr: number;
     monthly_gross_profit_inr: number;

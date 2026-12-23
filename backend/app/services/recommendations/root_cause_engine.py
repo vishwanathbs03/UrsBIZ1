@@ -94,6 +94,8 @@ class RootCauseEngine:
             return None
 
         repeat_rate = ctx.customers.repeat_rate_pct
+        if repeat_rate is None:
+            return None
         declining = ctx.customers.declining_customers
 
         if repeat_rate >= 35.0 and len(declining) == 0:

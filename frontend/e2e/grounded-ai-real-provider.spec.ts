@@ -29,7 +29,7 @@ import {
 const ACME_FLAGSHIP_PROMPT =
   "Help Acme Textiles grow from ₹1.8 Cr to ₹3 Cr without increasing supplier dependency.";
 
-test.describe("H7.8C — real grounded-AI provider", () => {
+test.describe("H7.8C — real grounded-AI provider @live-ai", () => {
   test.use({ baseURL: E2E_BASE_URL });
   // H7.8C — Gemini takes 50-60s for the full Acme prompt; the
   // global default (30s) is too tight. Override to 90s for

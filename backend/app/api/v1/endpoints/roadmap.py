@@ -35,7 +35,7 @@ from app.middleware.auth_deps import get_current_user
 from app.models.user import User
 from app.repositories.business_repository import (
     BusinessNotFound,
-    BusinessRepository,
+    resolve_scoped_business_repo,
 )
 from app.schemas.roadmap import BusinessRoadmapResponse
 from app.services.roadmap import RoadmapService
@@ -45,8 +45,11 @@ from app.utils.database import get_db
 router = APIRouter(prefix="/business", tags=["business-roadmap"])
 
 
-def _service(db: Session = Depends(get_db)) -> RoadmapService:
-    return RoadmapService(BusinessRepository(db))
+def _service(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> RoadmapService:
+    return RoadmapService(resolve_scoped_business_repo(current_user, db))
 
 
 @router.get(

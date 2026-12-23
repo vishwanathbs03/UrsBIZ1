@@ -1,7 +1,7 @@
 """Authentication security primitives.
 
 * Password hashing/verification via passlib + bcrypt
-* JWT access-token creation and decoding via python-jose
+* JWT access-token creation and decoding via PyJWT
 
 Stateless JWTs are used; logout is a client-side token discard plus
 a documented server-side invalidation strategy (see module docstring
@@ -11,7 +11,8 @@ of ``auth.service``).
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from jose import JWTError, jwt
+import jwt
+from jwt.exceptions import PyJWTError
 from passlib.context import CryptContext
 
 from app.config.settings import get_settings
@@ -82,6 +83,7 @@ def decode_access_token(token: str) -> dict[str, Any]:
     """Decode a JWT and return its payload, or raise ``TokenError``."""
     settings = get_settings()
     try:
-        return jwt.decode(token, settings.jwt_secret_key, algorithms=[settings.jwt_algorithm])
-    except JWTError as exc:
+        return jwt.decode(token, settings.jwt_secret_key, algorithms=[settings.jwt_algorithm],
+                          options={"require": ["sub", "exp"]})
+    except PyJWTError as exc:
         raise TokenError(str(exc)) from exc

@@ -24,9 +24,9 @@ from unittest.mock import MagicMock, patch
 BACKEND = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND))
 
-os.environ["APP_ENV"] = "test"
-os.environ["DATABASE_URL"] = "sqlite:///" + str(BACKEND / "atlas_ai.db").replace("\\", "/")
-os.environ["JWT_SECRET_KEY"] = "test-secret-32-bytes-long-key-12345"
+os.environ.setdefault("APP_ENV", "test")
+os.environ.setdefault("DATABASE_URL", "sqlite:///" + str(BACKEND / "atlas_ai.db").replace("\\", "/"))
+os.environ.setdefault("JWT_SECRET_KEY", "test-secret-32-bytes-long-key-12345")
 
 import pytest
 from app.models.business import Business
@@ -106,10 +106,10 @@ def business_with_sales(db_session):
     recent_date = datetime(2025, 10, 15, tzinfo=timezone.utc)
 
     tx_rows = [
-        {"transaction_date": recent_date, "customer_id": "C_ALPHA", "customer_name": "Alpha Corp", "product_id": "P_ARM", "product_name": "Robotic Arm v2", "quantity": 10, "unit_price": 50000, "total_amount": 500000},
-        {"transaction_date": recent_date, "customer_id": "C_ALPHA", "customer_name": "Alpha Corp", "product_id": "P_ARM", "product_name": "Robotic Arm v2", "quantity": 5, "unit_price": 50000, "total_amount": 250000},
-        {"transaction_date": recent_date, "customer_id": "C_BETA", "customer_name": "Beta Labs", "product_id": "P_ARM", "product_name": "Robotic Arm v2", "quantity": 2, "unit_price": 50000, "total_amount": 100000},
-        {"transaction_date": old_date, "customer_id": "C_DORMANT", "customer_name": "Dormant Automation", "product_id": "P_SENSOR", "product_name": "Optical Sensor", "quantity": 15, "unit_price": 2000, "total_amount": 30000},
+        {"transaction_date": recent_date, "invoice_id": "STR-001", "customer_id": "C_ALPHA", "customer_name": "Alpha Corp", "product_id": "P_ARM", "product_name": "Robotic Arm v2", "quantity": 10, "unit_price": 50000, "total_amount": 500000},
+        {"transaction_date": recent_date, "invoice_id": "STR-002", "customer_id": "C_ALPHA", "customer_name": "Alpha Corp", "product_id": "P_ARM", "product_name": "Robotic Arm v2", "quantity": 5, "unit_price": 50000, "total_amount": 250000},
+        {"transaction_date": recent_date, "invoice_id": "STR-003", "customer_id": "C_BETA", "customer_name": "Beta Labs", "product_id": "P_ARM", "product_name": "Robotic Arm v2", "quantity": 2, "unit_price": 50000, "total_amount": 100000},
+        {"transaction_date": old_date, "invoice_id": "STR-004", "customer_id": "C_DORMANT", "customer_name": "Dormant Automation", "product_id": "P_SENSOR", "product_name": "Optical Sensor", "quantity": 15, "unit_price": 2000, "total_amount": 30000},
     ]
     sales_repo.bulk_insert_transactions(upload.id, biz.id, tx_rows)
 

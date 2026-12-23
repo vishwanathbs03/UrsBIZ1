@@ -4,6 +4,7 @@ import { useCallback, useMemo } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiError } from "@/services/api-client";
 import { advisorService } from "@/services";
+import { useAuth } from "@/hooks/use-auth";
 import { queryKeys } from "@/lib/query-keys";
 import type { AdvisorAggregateResponse, AdvisorResponse } from "@/types/advisor";
 
@@ -44,16 +45,22 @@ export interface UseAdvisorAggregateDataResult {
 // --------------------------------------------------------------------------- //
 
 export function useAdvisorQuery() {
+  const { user } = useAuth();
+  const activeBusinessId = user?.active_business_id ?? null;
   return useQuery<AdvisorResponse>({
-    queryKey: queryKeys.advisor(),
+    queryKey: queryKeys.advisor(activeBusinessId),
     queryFn: () => advisorService.get(),
+    enabled: Boolean(user),
   });
 }
 
 export function useAdvisorAggregateQuery() {
+  const { user } = useAuth();
+  const activeBusinessId = user?.active_business_id ?? null;
   return useQuery<AdvisorAggregateResponse>({
-    queryKey: queryKeys.advisorAggregate(),
+    queryKey: queryKeys.advisorAggregate(activeBusinessId),
     queryFn: () => advisorService.getAggregate(),
+    enabled: Boolean(user),
   });
 }
 

@@ -168,7 +168,7 @@ export const ActiveConnectionsList: React.FC<ActiveConnectionsListProps> = ({
           No external data sources connected
         </h3>
         <p className="text-sm text-muted-foreground max-w-md mx-auto mb-6">
-          Connect your Tally Prime, Zoho Books, or recurring POS feeds to continuously synchronize verified business transactions.
+          No active connectors configured. Live external sync for Tally Prime, Zoho Books, and remote CSV feeds is disabled in this stub build — use manual CSV/XLSX upload for reconciled data.
         </p>
         <Button onClick={onNavigateToCatalogue}>Browse Connector Catalogue</Button>
       </div>

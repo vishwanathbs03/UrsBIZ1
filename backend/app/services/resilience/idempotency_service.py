@@ -1,7 +1,7 @@
-"""Idempotency Service (Phase 5 Platform Resilience).
+"""Idempotency Service (Phase 5 Platform Resilience + R12 Hardening).
 
-Guarantees at-most-once execution for mission-critical write operations
-(sales data ingestion, recommendation state updates, and export generation).
+Guarantees at-most-once execution, request-payload conflict detection (409),
+and transactional safety for mission-critical writes.
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ import logging
 from typing import Any, Optional
 from pydantic import BaseModel
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.errors import IdempotencyConflictError
@@ -22,7 +23,7 @@ logger = logging.getLogger("atlas.resilience.idempotency")
 
 
 class IdempotencyService:
-    """Manages operation locking, duplicate detection, and idempotent response replay."""
+    """Manages operation locking, payload-conflict detection, and idempotent replay."""
 
     def __init__(self, db: Session) -> None:
         self.db = db
@@ -40,6 +41,7 @@ class IdempotencyService:
                 hasher.update(p.encode("utf-8"))
             else:
                 hasher.update(str(p).encode("utf-8"))
+            hasher.update(b"\x1f")
         return hasher.hexdigest()
 
     def acquire_lock(
@@ -52,12 +54,10 @@ class IdempotencyService:
     ) -> tuple[bool, Optional[dict[str, Any]]]:
         """Check idempotency status and acquire processing lock.
 
-        Returns:
-            (is_cached_replay, cached_response_payload_dict)
-            - If (True, payload): caller should immediately return cached payload without executing operation.
-            - If (False, None): lock acquired; caller proceeds with execution.
         Raises:
-            IdempotencyConflictError: If request with same key is currently in progress.
+            IdempotencyConflictError: If an active/completed key is reused with a
+                different payload/operation hash, or if an operation is already
+                in-flight concurrently.
         """
         now = datetime.now(timezone.utc)
         stmt = select(IdempotencyRecord).where(
@@ -67,7 +67,6 @@ class IdempotencyService:
         record = self.db.scalars(stmt).first()
 
         if record is not None:
-            # Check if expired (normalizing tzinfo for SQLite compatibility)
             exp = record.expires_at
             if exp is not None and exp.tzinfo is None:
                 exp = exp.replace(tzinfo=timezone.utc)
@@ -83,14 +82,26 @@ class IdempotencyService:
                 self.db.commit()
                 return False, None
 
-            # Check status
+            # Enforce strict payload/operation equality for non-failed keys
+            if record.status != "FAILED" and (
+                record.request_hash != request_hash
+                or record.operation_type != operation_type
+            ):
+                logger.warning(
+                    f"[idempotency] Payload mismatch on key {idempotency_key} "
+                    f"(expected op={record.operation_type}, got op={operation_type})."
+                )
+                raise IdempotencyConflictError(
+                    safe_message="Idempotency-Key was already used with a different request payload or operation.",
+                    hint="Supply a new Idempotency-Key for modified request payloads.",
+                )
+
             if record.status == "COMPLETED":
                 logger.info(f"[idempotency] Cache hit for key {idempotency_key}. Replaying payload.")
                 payload = json.loads(record.response_payload) if record.response_payload else {}
                 return True, payload
 
             elif record.status == "PROCESSING":
-                # If processing for less than 120 seconds, reject concurrent duplicate
                 rec_created = record.created_at
                 if rec_created is not None and rec_created.tzinfo is None:
                     rec_created = rec_created.replace(tzinfo=timezone.utc)
@@ -103,25 +114,25 @@ class IdempotencyService:
                         safe_message="An identical operation is currently being processed. Please wait a moment."
                     )
                 else:
-                    # Stuck in-progress lock (> 120s) -> reclaim
                     logger.warning(f"[idempotency] Reclaiming orphaned lock on key {idempotency_key} ({elapsed:.1f}s).")
                     record.status = "PROCESSING"
                     record.request_hash = request_hash
+                    record.operation_type = operation_type
                     record.created_at = now
                     record.expires_at = now + timedelta(seconds=ttl_seconds)
                     self.db.commit()
                     return False, None
 
-            else:  # FAILED
+            else:  # FAILED -> allow retry with clean payload update
                 logger.info(f"[idempotency] Prior attempt failed for key {idempotency_key}. Retrying execution.")
                 record.status = "PROCESSING"
                 record.request_hash = request_hash
+                record.operation_type = operation_type
                 record.created_at = now
                 record.expires_at = now + timedelta(seconds=ttl_seconds)
                 self.db.commit()
                 return False, None
 
-        # Create new lock
         new_record = IdempotencyRecord(
             business_id=business_id,
             idempotency_key=idempotency_key,
@@ -132,7 +143,13 @@ class IdempotencyService:
             expires_at=now + timedelta(seconds=ttl_seconds),
         )
         self.db.add(new_record)
-        self.db.commit()
+        try:
+            self.db.commit()
+        except IntegrityError as exc:
+            self.db.rollback()
+            raise IdempotencyConflictError(
+                safe_message="Concurrent duplicate request rejected while acquiring idempotency lock."
+            ) from exc
         return False, None
 
     def record_success(
@@ -140,6 +157,7 @@ class IdempotencyService:
         business_id: int,
         idempotency_key: str,
         response_data: dict[str, Any] | BaseModel,
+        commit: bool = True,
     ) -> None:
         """Mark operation completed and cache response JSON for deterministic replay."""
         stmt = select(IdempotencyRecord).where(
@@ -157,13 +175,17 @@ class IdempotencyService:
 
             record.status = "COMPLETED"
             record.response_payload = payload_str
-            self.db.commit()
+            if commit:
+                self.db.commit()
+            else:
+                self.db.flush()
 
     def record_failure(
         self,
         business_id: int,
         idempotency_key: str,
         error_msg: str,
+        commit: bool = True,
     ) -> None:
         """Mark operation failed so subsequent requests can re-attempt."""
         stmt = select(IdempotencyRecord).where(
@@ -173,4 +195,7 @@ class IdempotencyService:
         record = self.db.scalars(stmt).first()
         if record is not None:
             record.status = "FAILED"
-            self.db.commit()
+            if commit:
+                self.db.commit()
+            else:
+                self.db.flush()

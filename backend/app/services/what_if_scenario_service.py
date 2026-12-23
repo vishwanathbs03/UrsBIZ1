@@ -18,6 +18,7 @@ Engineering Principles:
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import logging
 from typing import Any
 
@@ -26,6 +27,7 @@ from sqlalchemy.orm import Session
 
 from app.models.business import Business
 from app.models.what_if_scenario import WhatIfScenario
+from app.schemas.data_provenance import ModuleDomain
 from app.schemas.what_if_scenario import (
     MANDATORY_SCENARIO_DISCLAIMER,
     AssumptionItem,
@@ -38,6 +40,7 @@ from app.schemas.what_if_scenario import (
     ScenarioUpdateRequest,
     SimulationResult,
 )
+from app.services.data_integrity.freshness_engine import DataFreshnessEngine
 from app.services.sales_service import SalesService
 
 logger = logging.getLogger(__name__)
@@ -59,38 +62,127 @@ class WhatIfScenarioService:
         business: Business,
         overrides: dict[str, float] | None = None,
     ) -> tuple[dict[str, Any], list[AssumptionItem], list[str]]:
-        """Extracts observed baseline figures from live sales data and business digital twin.
-
-        Identifies missing values and transparently substitutes benchmark assumptions.
-        """
+        """Extracts observed period baselines cleanly without relabeling partial periods as annual."""
         overrides = overrides or {}
         assumptions: list[AssumptionItem] = []
         disclosures: list[str] = []
+        freshness_engine = DataFreshnessEngine()
 
-        # 1. Revenue
+        # 1. Observed period sales vs declared annual turnover vs hypothetical run rate
         sales_summary = self.sales_service.get_summary(business.id)
-        has_sales = bool(getattr(sales_summary, "has_sales_data", False)) and getattr(sales_summary, "total_transactions", 0) > 0
+        has_sales = (
+            bool(getattr(sales_summary, "has_sales_data", False))
+            and getattr(sales_summary, "total_transactions", 0) > 0
+        )
 
-        if has_sales and getattr(sales_summary, "total_revenue", 0) > 0:
-            annual_rev = float(sales_summary.total_revenue)
-            rev_source = "Observed Fact"
-            rev_note = f"Observed from {sales_summary.total_transactions} ingested sales transactions."
-        elif business.annual_revenue and business.annual_revenue > 0:
-            annual_rev = float(business.annual_revenue)
-            rev_source = "Observed Fact"
-            rev_note = "Derived from verified Business Profile declaration."
+        period_start = getattr(sales_summary, "first_transaction_date", None) if has_sales else None
+        period_end = getattr(sales_summary, "latest_transaction_date", None) if has_sales else None
+        date_range_days = int(getattr(sales_summary, "date_range_days", 0) or 0) if has_sales else 0
+        coverage_days = (date_range_days + 1) if has_sales else 0
+
+        observed_rev: float | None = (
+            round(float(sales_summary.total_revenue), 2)
+            if has_sales and getattr(sales_summary, "total_revenue", 0) > 0
+            else (0.0 if has_sales else None)
+        )
+        declared_annual_rev: float | None = (
+            round(float(business.annual_revenue), 2)
+            if business.annual_revenue is not None and float(business.annual_revenue) > 0
+            else None
+        )
+
+        is_full_year = bool(has_sales and date_range_days >= 330)
+        if period_start and period_end:
+            observation_period = f"{period_start} to {period_end} ({coverage_days}d span)"
+        elif has_sales:
+            observation_period = "Uploaded Sales Period"
         else:
-            annual_rev = 1_200_000.0  # ₹12 Lakh MSME benchmark fallback
-            rev_source = "Industry Benchmark"
-            rev_note = "Standard micro-enterprise revenue benchmark applied because sales data is absent."
+            observation_period = "No Uploaded Sales Period"
+
+        # Separate observed-period total from annualized turnover
+        annual_rev: float | None = None
+        is_hypothetical_run_rate = False
+        hypothetical_monthly_run_rate: float | None = None
+
+        if "monthly_revenue_inr" in overrides:
+            monthly_rev = float(overrides["monthly_revenue_inr"])
+            annual_rev = declared_annual_rev or (observed_rev if is_full_year else None)
+            coverage_classification = "full_year" if is_full_year else ("partial_period" if has_sales else "no_sales")
+            rev_source = "User Override"
+            rev_note = (
+                f"User-entered hypothetical monthly revenue baseline (₹{monthly_rev:,.2f}). "
+                f"Observed sales: {observation_period}."
+            )
+            is_hypothetical_run_rate = True
+        elif has_sales and observed_rev is not None and observed_rev > 0 and is_full_year:
+            annual_rev = observed_rev
+            monthly_rev = annual_rev / 12.0
+            coverage_classification = "full_year"
+            rev_source = "Observed Fact"
+            rev_note = (
+                f"Derived from {sales_summary.total_transactions} transactions across a full-year export "
+                f"({observation_period})."
+            )
+        elif has_sales and observed_rev is not None and observed_rev > 0:
+            # S10 & S11: Partial period must NOT be reported as annual_revenue_inr!
+            coverage_classification = "partial_period"
+            annual_rev = declared_annual_rev
+            if declared_annual_rev is not None:
+                monthly_rev = declared_annual_rev / 12.0
+                rev_source = "Business Profile Declared"
+                rev_note = (
+                    f"Simulated monthly run rate uses declared annual turnover (₹{declared_annual_rev:,.0f}/12); "
+                    f"observed sales of ₹{observed_rev:,.2f} cover only {coverage_days}d ({observation_period})."
+                )
+            else:
+                # Pro-rate observed period to a 30-day hypothetical run rate explicitly labeled hypothetical
+                hypothetical_monthly_run_rate = round((observed_rev / max(1, coverage_days)) * 30.0, 2)
+                monthly_rev = hypothetical_monthly_run_rate
+                is_hypothetical_run_rate = True
+                rev_source = "Planning Assumption (Hypothetical)"
+                rev_note = (
+                    f"HYPOTHETICAL 30-day run rate derived from {coverage_days}-day observed sales "
+                    f"(₹{observed_rev:,.2f} for {observation_period}). Partial exports are NOT annual revenue."
+                )
             disclosures.append(
-                "Missing: Verified sales transactions. Using micro-enterprise benchmark annual revenue of ₹12,00,000 for simulation."
+                f"Partial Reporting Period ({observation_period}): Observed sales total ₹{observed_rev:,.2f} "
+                f"across {coverage_days} day(s) — NOT a full-year figure. Monthly simulation figures use an explicit "
+                f"{'profile-declared' if declared_annual_rev else 'hypothetical run-rate'} baseline."
+            )
+        elif declared_annual_rev is not None:
+            coverage_classification = "no_sales"
+            annual_rev = declared_annual_rev
+            monthly_rev = annual_rev / 12.0
+            rev_source = "Business Profile Declared"
+            rev_note = "Derived from declared business profile annual revenue (no transaction ledger uploaded)."
+            disclosures.append(
+                "Missing: Uploaded sales ledger. Monthly simulation uses declared annual business profile turnover."
+            )
+        else:
+            coverage_classification = "no_sales"
+            hypothetical_monthly_run_rate = 100_000.0
+            monthly_rev = hypothetical_monthly_run_rate
+            is_hypothetical_run_rate = True
+            rev_source = "Industry Benchmark"
+            rev_note = "HYPOTHETICAL micro-enterprise monthly benchmark (₹1,00,000/mo) applied because sales data & declared revenue are absent."
+            disclosures.append(
+                "Missing: Sales transactions and profile turnover. Using hypothetical ₹1,00,000/month benchmark — override assumptions below before relying on results."
             )
 
-        monthly_rev = annual_rev / 12.0
+        # Evaluate actual dataset freshness
+        if has_sales and period_end:
+            fresh_status, freshness_age_days, freshness_msg = freshness_engine.evaluate_freshness(
+                ModuleDomain.SALES, period_end
+            )
+            data_freshness = fresh_status.value
+        else:
+            data_freshness = "UNAVAILABLE" if not has_sales else "UNKNOWN"
+            freshness_age_days = None
+            freshness_msg = "No dated sales transactions available to evaluate dataset age."
+
         assumptions.append(
             AssumptionItem(
-                name="Monthly Revenue",
+                name="Monthly Revenue Run Rate" + (" (Hypothetical)" if is_hypothetical_run_rate else ""),
                 value=round(monthly_rev, 2),
                 unit="INR",
                 source=rev_source,  # type: ignore
@@ -98,20 +190,21 @@ class WhatIfScenarioService:
             )
         )
 
-        # 2. Customer Insights & Concentration
+        # 2. Customer Insights & Concentration (aligned to the same observed sales period)
         customer_insights = self.sales_service.get_customer_insights(business.id)
         top_customers = getattr(customer_insights, "top_customers_by_revenue", [])
-        if top_customers:
+        share_denom = observed_rev if (observed_rev is not None and observed_rev > 0) else annual_rev
+        if top_customers and share_denom and share_denom > 0:
             top_cust = top_customers[0]
             top_cust_name = top_cust.customer_name
             top_cust_spend = float(top_cust.total_revenue)
-            top_cust_share = (top_cust_spend / annual_rev * 100.0) if annual_rev > 0 else 25.0
+            top_cust_share = (top_cust_spend / share_denom) * 100.0
         else:
             top_cust_name = "Key Account"
             top_cust_spend = monthly_rev * 0.25
             top_cust_share = 25.0
             disclosures.append(
-                "Missing: Individual customer ledger. Top customer concentration benchmarked at 25% of monthly revenue."
+                "Missing: Individual customer ledger. Top customer concentration benchmarked hypothetically at 25% of monthly revenue."
             )
 
         # 3. Cost of Goods Sold & Gross Margin
@@ -121,7 +214,6 @@ class WhatIfScenarioService:
             margin_source = "User Override"
             margin_note = "Explicitly customized by user in scenario parameter overrides."
         else:
-            # Standard industry benchmark margins
             if "manufactur" in industry:
                 gross_margin_pct = 35.0
             elif "retail" in industry or "trade" in industry:
@@ -134,9 +226,9 @@ class WhatIfScenarioService:
                 gross_margin_pct = 32.0
 
             margin_source = "Industry Benchmark"
-            margin_note = f"Standard {business.industry or 'MSME'} gross margin benchmark applied."
+            margin_note = f"Hypothetical {business.industry or 'MSME'} gross margin benchmark applied (editable)."
             disclosures.append(
-                f"Missing: Exact Cost of Goods Sold (COGS). Using standard {business.industry or 'general'} benchmark gross margin of {gross_margin_pct}% — edit this assumption below."
+                f"Missing: Exact Cost of Goods Sold (COGS). Using hypothetical {business.industry or 'general'} benchmark gross margin of {gross_margin_pct}% — edit this assumption below."
             )
 
         monthly_cogs = monthly_rev * (1.0 - (gross_margin_pct / 100.0))
@@ -159,14 +251,13 @@ class WhatIfScenarioService:
             opex_note = "User-entered monthly operating expenses."
         else:
             emp_count = business.employee_count or 4
-            # Estimate salary + rent/admin: ₹22,000 per employee + fixed overhead
             estimated_payroll = emp_count * 22_000.0
             estimated_overhead = monthly_rev * 0.12
             monthly_opex = min(monthly_gross_profit * 0.85, estimated_payroll + estimated_overhead)
             opex_source = "Industry Benchmark"
-            opex_note = f"Calculated from declared {emp_count} employees plus estimated 12% overhead."
+            opex_note = f"Hypothetical estimate from {emp_count} declared employees plus 12% overhead (editable)."
             disclosures.append(
-                f"Missing: Expense ledger. Monthly OpEx estimated at ₹{monthly_opex:,.0f} based on {emp_count} employees and baseline overhead."
+                f"Missing: Expense ledger. Monthly OpEx estimated hypothetically at ₹{monthly_opex:,.0f} based on {emp_count} employees and baseline overhead."
             )
 
         monthly_operating_profit = monthly_gross_profit - monthly_opex
@@ -187,13 +278,22 @@ class WhatIfScenarioService:
             cash_source = "User Override"
             cash_note = "User-entered cash balance."
         else:
-            # Benchmark 1.5 months operating expenses as liquidity cushion
             cash_balance = max(100_000.0, monthly_opex * 1.5)
             cash_source = "Industry Benchmark"
-            cash_note = "Benchmarked at 1.5 months of operating expenses."
+            cash_note = "Hypothetical benchmark at 1.5 months of operating expenses (editable)."
             disclosures.append(
-                f"Missing: Live bank/cash balance. Benchmarked at 1.5 months OpEx (₹{cash_balance:,.0f}) — adjust in parameters if known."
+                f"Missing: Live bank/cash balance. Benchmarked hypothetically at 1.5 months OpEx (₹{cash_balance:,.0f}) — adjust in parameters if known."
             )
+
+        assumptions.append(
+            AssumptionItem(
+                name="Opening Cash Cushion (Hypothetical)" if cash_source != "User Override" else "Opening Cash Balance",
+                value=round(cash_balance, 2),
+                unit="INR",
+                source=cash_source,  # type: ignore
+                note=cash_note,
+            )
+        )
 
         # 6. Credit Sales Ratio Assumption for Receivables Lockup
         if "credit_sales_ratio" in overrides:
@@ -226,7 +326,20 @@ class WhatIfScenarioService:
 
         baseline_metrics = {
             "has_sales_data": has_sales,
-            "annual_revenue_inr": round(annual_rev, 2),
+            "observed_revenue_inr": observed_rev,
+            "declared_annual_revenue_inr": declared_annual_rev,
+            "annual_revenue_inr": round(annual_rev, 2) if annual_rev is not None else None,
+            "hypothetical_monthly_run_rate_inr": hypothetical_monthly_run_rate,
+            "is_hypothetical_run_rate": is_hypothetical_run_rate,
+            "revenue_source": rev_source,
+            "period_start": period_start,
+            "period_end": period_end,
+            "observation_period": observation_period,
+            "data_coverage_days": coverage_days,
+            "coverage_classification": coverage_classification,
+            "data_freshness": data_freshness,
+            "data_freshness_age_days": freshness_age_days,
+            "freshness_note": freshness_msg,
             "monthly_revenue_inr": round(monthly_rev, 2),
             "monthly_cogs_inr": round(monthly_cogs, 2),
             "monthly_gross_profit_inr": round(monthly_gross_profit, 2),
@@ -276,7 +389,11 @@ class WhatIfScenarioService:
             if params.lost_customer_revenue_inr is not None:
                 lost_cust_rev = params.lost_customer_revenue_inr / (12.0 if params.lost_customer_revenue_inr > base_rev else 1.0)
             else:
-                lost_cust_rev = baseline["top_customer_spend_inr"] / 12.0
+                cov_days = int(baseline.get("data_coverage_days") or 365)
+                if cov_days < 330:
+                    lost_cust_rev = (float(baseline.get("top_customer_spend_inr") or 0.0) / max(1, cov_days)) * 30.0
+                else:
+                    lost_cust_rev = float(baseline.get("top_customer_spend_inr") or 0.0) / 12.0
             lost_cust_rev *= severity_multiplier
 
         vol_multiplier = max(0.0, 1.0 + (vol_pct / 100.0))

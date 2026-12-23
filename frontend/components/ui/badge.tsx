@@ -16,7 +16,7 @@ export function Badge({
     secondary:
       "border-transparent bg-secondary text-secondary-foreground hover:bg-secondary/80",
     destructive:
-      "border-transparent bg-destructive text-destructive-foreground hover:bg-destructive/80",
+      "border-rose-500/30 bg-rose-500/15 text-rose-700 hover:bg-rose-500/20 dark:border-rose-400/30 dark:bg-rose-500/20 dark:text-rose-300",
     outline: "text-foreground border border-border",
   }[variant];
 

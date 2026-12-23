@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import {
   AlertCircle,
   Calculator,
@@ -40,6 +40,18 @@ export function ScenarioSimulationModal({
   const [result, setResult] = useState<ScenarioSimulationResponse | null>(initialData || null);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const scopeEpochRef = useRef(0);
+
+  useEffect(() => {
+    const onSwitch = () => {
+      scopeEpochRef.current += 1;
+      setResult(null);
+      setError(null);
+      setIsLoading(false);
+    };
+    window.addEventListener("ursbiz:business-changed", onSwitch);
+    return () => window.removeEventListener("ursbiz:business-changed", onSwitch);
+  }, []);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -55,15 +67,20 @@ export function ScenarioSimulationModal({
   if (!isOpen) return null;
 
   const handleSimulate = async () => {
+    const reqEpoch = scopeEpochRef.current;
     setIsLoading(true);
     setError(null);
     try {
       const res = await smartRecommendationsService.simulateScenario(params);
+      if (reqEpoch !== scopeEpochRef.current) return;
       setResult(res);
     } catch (err: any) {
+      if (reqEpoch !== scopeEpochRef.current) return;
       setError(err?.message || "Failed to execute scenario simulation.");
     } finally {
-      setIsLoading(false);
+      if (reqEpoch === scopeEpochRef.current) {
+        setIsLoading(false);
+      }
     }
   };
 
@@ -202,7 +219,9 @@ export function ScenarioSimulationModal({
                   Baseline Revenue
                 </span>
                 <div className="text-lg font-bold text-foreground mt-0.5">
-                  ₹{result.baseline_revenue.toLocaleString("en-IN")}
+                  {result.baseline_revenue !== null && result.baseline_revenue !== undefined
+                    ? `₹${result.baseline_revenue.toLocaleString("en-IN")}`
+                    : "Missing input"}
                 </div>
               </div>
 
@@ -211,7 +230,9 @@ export function ScenarioSimulationModal({
                   Projected Revenue
                 </span>
                 <div className="text-lg font-bold text-primary mt-0.5">
-                  ₹{result.projected_revenue.toLocaleString("en-IN")}
+                  {result.projected_revenue !== null && result.projected_revenue !== undefined
+                    ? `₹${result.projected_revenue.toLocaleString("en-IN")}`
+                    : "Missing input"}
                 </div>
               </div>
 
@@ -220,7 +241,10 @@ export function ScenarioSimulationModal({
                   Est. Profit Change
                 </span>
                 <div className="text-lg font-bold text-emerald-400 mt-0.5">
-                  +₹{result.estimated_gross_profit_change.toLocaleString("en-IN")}
+                  {result.estimated_gross_profit_change !== null &&
+                  result.estimated_gross_profit_change !== undefined
+                    ? `${result.estimated_gross_profit_change >= 0 ? "+" : "-"}₹${Math.abs(result.estimated_gross_profit_change).toLocaleString("en-IN")}`
+                    : "Assumption required"}
                 </div>
               </div>
 
@@ -229,7 +253,7 @@ export function ScenarioSimulationModal({
                   Scenario Status
                 </span>
                 <div className="text-sm font-semibold text-foreground mt-1">
-                  Deterministic
+                  {result.status === "missing_inputs" ? "Missing Inputs" : "Deterministic"}
                 </div>
               </div>
             </div>
@@ -250,7 +274,15 @@ export function ScenarioSimulationModal({
                       <span className="text-muted-foreground">{m.formula_explanation}</span>
                     </div>
                     <div className="font-mono text-foreground font-medium sm:text-right mt-1 sm:mt-0">
-                      {m.unit} {m.projected_value.toLocaleString("en-IN")} ({m.delta_value >= 0 ? `+${m.delta_value.toLocaleString("en-IN")}` : m.delta_value.toLocaleString("en-IN")})
+                      {m.projected_value !== null && m.projected_value !== undefined
+                        ? `${m.unit} ${m.projected_value.toLocaleString("en-IN")} (${
+                            m.delta_value !== null && m.delta_value !== undefined
+                              ? m.delta_value >= 0
+                                ? `+${m.delta_value.toLocaleString("en-IN")}`
+                                : m.delta_value.toLocaleString("en-IN")
+                              : "—"
+                          })`
+                        : "Missing input"}
                     </div>
                   </div>
                 ))}

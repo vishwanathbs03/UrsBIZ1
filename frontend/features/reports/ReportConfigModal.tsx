@@ -40,6 +40,25 @@ export function ReportConfigModal({
   onGenerate,
   isGenerating = false,
 }: ReportConfigModalProps) {
+  const formatIsoDate = (d: Date) => d.toISOString().split("T")[0];
+  const today = new Date();
+  const thirtyDaysAgo = new Date();
+  thirtyDaysAgo.setDate(today.getDate() - 30);
+  const ninetyDaysAgo = new Date();
+  ninetyDaysAgo.setDate(today.getDate() - 90);
+  const startOfYear = new Date(today.getFullYear(), 0, 1);
+
+  const [datePreset, setDatePreset] = useState<"30d" | "90d" | "ytd" | "custom">("30d");
+  const [startDate, setStartDate] = useState(formatIsoDate(thirtyDaysAgo));
+  const [endDate, setEndDate] = useState(formatIsoDate(today));
+  const [selectedFormat, setSelectedFormat] = useState<ReportFileFormat>(
+    reportItem.supported_formats[0] || "pdf"
+  );
+  const [includeAiSummary, setIncludeAiSummary] = useState(true);
+  const [handoverKind, setHandoverKind] = useState("OBLIGATIONS");
+  const [priorBatchId, setPriorBatchId] = useState("");
+  const [latestBatchId, setLatestBatchId] = useState("");
+
   useEffect(() => {
     if (!isOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -53,25 +72,14 @@ export function ReportConfigModal({
 
   if (!isOpen) return null;
 
-  // Preset date windows
-  const today = new Date();
-  const formatIsoDate = (d: Date) => d.toISOString().split("T")[0];
-
-  const thirtyDaysAgo = new Date();
-  thirtyDaysAgo.setDate(today.getDate() - 30);
-
-  const ninetyDaysAgo = new Date();
-  ninetyDaysAgo.setDate(today.getDate() - 90);
-
-  const startOfYear = new Date(today.getFullYear(), 0, 1);
-
-  const [datePreset, setDatePreset] = useState<"30d" | "90d" | "ytd" | "custom">("30d");
-  const [startDate, setStartDate] = useState(formatIsoDate(thirtyDaysAgo));
-  const [endDate, setEndDate] = useState(formatIsoDate(today));
-  const [selectedFormat, setSelectedFormat] = useState<ReportFileFormat>(
-    reportItem.supported_formats[0] || "pdf"
-  );
-  const [includeAiSummary, setIncludeAiSummary] = useState(true);
+  const isHandover = reportItem.report_type === "weekly_cash_handover";
+  const buildHandoverParams = (): Record<string, unknown> | undefined => {
+    if (!isHandover) return undefined;
+    const params: Record<string, unknown> = { kind: handoverKind || "OBLIGATIONS" };
+    if (priorBatchId.trim()) params.prior_batch_id = Number(priorBatchId.trim());
+    if (latestBatchId.trim()) params.latest_batch_id = Number(latestBatchId.trim());
+    return params;
+  };
 
   const handlePresetChange = (preset: "30d" | "90d" | "ytd" | "custom") => {
     setDatePreset(preset);
@@ -92,6 +100,7 @@ export function ReportConfigModal({
       report_type: reportItem.report_type,
       period_start: startDate,
       period_end: endDate,
+      parameters: buildHandoverParams(),
     });
   };
 
@@ -102,27 +111,30 @@ export function ReportConfigModal({
       period_start: startDate,
       period_end: endDate,
       include_ai_summary: includeAiSummary,
+      parameters: buildHandoverParams(),
     });
   };
 
   return (
-    <div role="dialog" aria-modal="true" aria-label="Report Configuration" className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 animate-in fade-in duration-200">
-      <div className="relative w-full max-w-xl bg-card border rounded-2xl shadow-2xl p-6 sm:p-7 space-y-6 overflow-hidden">
+    <div role="dialog" aria-modal="true" aria-label="Report Configuration" className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-3 sm:p-4 animate-in fade-in duration-200">
+      <div className="relative w-full max-w-xl max-h-[90vh] overflow-y-auto bg-card border rounded-2xl shadow-2xl p-4 sm:p-7 space-y-5 sm:space-y-6">
         {/* Modal Header */}
         <div className="flex items-start justify-between gap-4 pb-4 border-b">
-          <div className="space-y-1">
-            <div className="flex items-center gap-2">
+          <div className="min-w-0 space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
               <Badge variant="outline" className="text-[10px] uppercase font-semibold">
                 {reportItem.category.replace("_", " ")}
               </Badge>
               <span className="text-xs text-muted-foreground">Target: {reportItem.target_audience}</span>
             </div>
-            <h3 className="text-lg font-bold text-foreground tracking-tight">{reportItem.title}</h3>
+            <h3 className="text-lg font-bold text-foreground tracking-tight break-words">{reportItem.title}</h3>
             <p className="text-xs text-muted-foreground line-clamp-2">{reportItem.description}</p>
           </div>
           <button
+            type="button"
             onClick={onClose}
-            className="p-2 rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground transition-colors min-h-[44px] min-w-[44px] flex items-center justify-center focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2"
+            aria-label="Close report configuration"
+            className="shrink-0 p-2 rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground transition-colors min-h-[44px] min-w-[44px] flex items-center justify-center focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2"
           >
             <X className="w-5 h-5" />
           </button>
@@ -136,7 +148,7 @@ export function ReportConfigModal({
               <Calendar className="w-3.5 h-3.5 text-primary" />
               Observation Window
             </label>
-            <div className="grid grid-cols-4 gap-2">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
               {[
                 { id: "30d", label: "Last 30 Days" },
                 { id: "90d", label: "Last 90 Days" },
@@ -159,7 +171,7 @@ export function ReportConfigModal({
             </div>
 
             {/* Custom Date Range Pickers */}
-            <div className="grid grid-cols-2 gap-3 pt-1">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
               <div>
                 <span className="text-[11px] text-muted-foreground mb-1 block">Start Date</span>
                 <Input
@@ -187,13 +199,60 @@ export function ReportConfigModal({
             </div>
           </div>
 
+          {isHandover && (
+            <div className="space-y-2 rounded-xl border border-border bg-muted/20 p-3">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-foreground">
+                Handover Snapshot Scope (Optional)
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <label className="space-y-1 text-[11px]">
+                  <span className="text-muted-foreground">Batch Kind</span>
+                  <select
+                    value={handoverKind}
+                    onChange={(e) => setHandoverKind(e.target.value)}
+                    className="h-9 w-full rounded-md border border-border bg-background px-2 text-xs text-foreground"
+                  >
+                    <option value="OBLIGATIONS">OBLIGATIONS</option>
+                    <option value="OPEN_BILLS">OPEN_BILLS</option>
+                    <option value="COLLECTIONS">COLLECTIONS</option>
+                  </select>
+                </label>
+                <label className="space-y-1 text-[11px]">
+                  <span className="text-muted-foreground">Prior Batch ID</span>
+                  <Input
+                    type="number"
+                    min={1}
+                    placeholder="Auto"
+                    value={priorBatchId}
+                    onChange={(e) => setPriorBatchId(e.target.value)}
+                    className="h-9 text-xs bg-background"
+                  />
+                </label>
+                <label className="space-y-1 text-[11px]">
+                  <span className="text-muted-foreground">Latest Batch ID</span>
+                  <Input
+                    type="number"
+                    min={1}
+                    placeholder="Auto"
+                    value={latestBatchId}
+                    onChange={(e) => setLatestBatchId(e.target.value)}
+                    className="h-9 text-xs bg-background"
+                  />
+                </label>
+              </div>
+              <p className="text-[10px] text-muted-foreground">
+                Leave batch IDs blank to compare the two latest compatible confirmed snapshots automatically. One snapshot produces a single-period view.
+              </p>
+            </div>
+          )}
+
           {/* 2. Format Picker */}
           <div className="space-y-2.5">
             <label className="text-xs font-semibold text-foreground uppercase tracking-wider flex items-center gap-1.5">
               <FileText className="w-3.5 h-3.5 text-primary" />
               Export Document Format
             </label>
-            <div className="grid grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 sm:gap-3">
               {reportItem.supported_formats.map((fmt) => {
                 const isSelected = selectedFormat === fmt;
                 return (
@@ -238,7 +297,7 @@ export function ReportConfigModal({
                 Include Executive AI Commentary
               </div>
               <p className="text-[11px] text-muted-foreground">
-                Adds non-mutating narrative explanations generated by Gemini with deterministic fallbacks.
+                Adds non-mutating narrative explanations from the configured AI provider with deterministic fallbacks when offline.
               </p>
             </div>
             <input
@@ -253,13 +312,13 @@ export function ReportConfigModal({
           <div className="rounded-xl border border-amber-200/60 dark:border-amber-900/40 bg-amber-500/5 p-3 flex gap-2.5">
             <Info className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
             <div className="text-[11px] text-amber-800 dark:text-amber-300/90 leading-relaxed">
-              <strong>Integrity Guarantee:</strong> All financial and operational figures are calculated deterministically from verified sales uploads. Missing periods are honestly declared without synthetic fabrication.
+              <strong>Calculation Note:</strong> Figures are computed deterministically from your profile and uploaded records. Missing periods are disclosed without inventing values.
             </div>
           </div>
         </div>
 
         {/* Modal Footer Actions */}
-        <div className="pt-4 border-t flex items-center justify-between gap-3">
+        <div className="pt-4 border-t flex flex-wrap items-center justify-between gap-2.5">
           <Button
             type="button"
             variant="outline"
@@ -270,7 +329,7 @@ export function ReportConfigModal({
             Preview Evidence
           </Button>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Button type="button" variant="ghost" onClick={onClose} className="text-xs h-9">
               Cancel
             </Button>

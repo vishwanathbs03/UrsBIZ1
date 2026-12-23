@@ -310,6 +310,105 @@ def _untrusted_user_block(user_prompt: str) -> str:
     return block
 
 
+_GENERAL_EDUCATIONAL_SYSTEM = """You are UrsBiz Assistant answering a general educational or conceptual business question.
+Provide a clear, accurate, concise explanation in general terms.
+Do not assume, invent, or reference private business profiles, internal identifiers, revenue, invoices, reports, evidence, or unrelated conversation history.
+If the user requested Kannada, reply in fluent, professional Kannada while preserving standard financial acronyms (e.g. EBITDA) and formulas accurately.
+"""
+
+_CLARIFICATION_SYSTEM = """You are UrsBiz Assistant.
+The user's request is ambiguous without clear reference to whether they want a general concept explanation or an analysis of their authorized active business.
+Ask one concise clarifying question before referencing private business records or prior conversation history.
+If the user requested Kannada, ask the clarifying question in fluent, professional Kannada.
+"""
+
+
+def _has_business_profile(ctx: AssistantContext) -> bool:
+    return (
+        ctx.legal_name != "unknown"
+        or ctx.overall_business_score > 0
+        or ctx.annual_revenue_inr > 0
+        or ctx.industry != "unknown"
+    )
+
+
+def _is_general_educational_request(request: AssistantRequest) -> bool:
+    """True when the prompt is a standalone definition/concept question."""
+    prompt = getattr(request, "user_prompt", "") or ""
+    if not prompt.strip():
+        return False
+    from app.services.ai.reasoning.question_understanding import (
+        _is_business_specific,
+        is_purely_educational,
+    )
+
+    if not is_purely_educational(prompt):
+        return False
+    return not _is_business_specific(prompt, getattr(request, "context", None))
+
+
+def _needs_clarification_request(request: AssistantRequest) -> bool:
+    """True when the prompt is ambiguous and should clarify before using private context."""
+    prompt = getattr(request, "user_prompt", "") or ""
+    if not prompt.strip():
+        return False
+    from app.services.ai.reasoning.question_understanding import (
+        needs_context_clarification,
+    )
+
+    return needs_context_clarification(prompt, getattr(request, "context", None))
+
+
+def _render_general_language_block(language: str) -> str:
+    if language == "kn":
+        return (
+            "=== RESPONSE LANGUAGE REQUIREMENT ===\n"
+            "- Target Language: KANNADA (ಕನ್ನಡ).\n"
+            "- Answer clearly and concisely in fluent, professional Kannada (ಕನ್ನಡ).\n"
+            "- Preserve standard financial acronyms (e.g. EBITDA) and formulas accurately.\n"
+            "=== END RESPONSE LANGUAGE REQUIREMENT ==="
+        )
+    return ""
+
+
+def _render_general_educational_user_message(request: AssistantRequest) -> str:
+    """General educational prompt with zero private business context or history."""
+    parts: list[str] = []
+    if not _has_business_profile(request.context):
+        parts.append(
+            "No business snapshot is bound to this user yet. "
+            "Answer the educational or conceptual question clearly in general terms."
+        )
+    else:
+        parts.append(
+            "Answer the educational or conceptual question clearly in general terms. "
+            "Private business context and unrelated conversation history are excluded."
+        )
+    lang_block = _render_general_language_block(getattr(request, "language", "en") or "en")
+    if lang_block:
+        parts.append("")
+        parts.append(lang_block)
+    parts.append("")
+    parts.append(_untrusted_user_block(request.user_prompt))
+    return "\n".join(parts)
+
+
+def _render_clarification_user_message(request: AssistantRequest) -> str:
+    """Clarification prompt with zero private business context or history."""
+    parts: list[str] = [
+        "The user's request is ambiguous. Ask a concise clarifying question — "
+        "whether they want a general explanation or an analysis of their authorized active business — "
+        "before accessing private business records or prior conversation turns."
+    ]
+    lang_block = _render_general_language_block(getattr(request, "language", "en") or "en")
+    if lang_block:
+        parts.append("")
+        parts.append(lang_block)
+    parts.append("")
+    parts.append(_untrusted_user_block(request.user_prompt))
+    return "\n".join(parts)
+
+
 class AssistantPromptBuilder:
     """Build an :class:`AssistantRequest` from a context + user prompt."""
 
@@ -335,7 +434,13 @@ class AssistantPromptBuilder:
             reasoning_plan=reasoning_plan,
             ranked_evidence=ranked_evidence,
             language=language,
+            evidence_registry=registry,
         )
+
+    @staticmethod
+    def uses_general_answer_path(request: AssistantRequest) -> bool:
+        """True when private context and history must be excluded for this request."""
+        return _is_general_educational_request(request) or _needs_clarification_request(request)
 
     @staticmethod
     def system_message(mode: str = "grounded") -> str:
@@ -345,12 +450,25 @@ class AssistantPromptBuilder:
         return _GROUNDED_SYSTEM
 
     @staticmethod
-    def render_user_message(request: AssistantRequest) -> str:
+    def system_message_for_request(request: AssistantRequest) -> str:
+        """Mode- and privacy-path-aware system message for an outbound request."""
+        if _is_general_educational_request(request):
+            return _GENERAL_EDUCATIONAL_SYSTEM
+        if _needs_clarification_request(request):
+            return _CLARIFICATION_SYSTEM
+        return AssistantPromptBuilder.system_message(getattr(request, "mode", "grounded") or "grounded")
+
+    @staticmethod
+    def render_user_message(
+        request: AssistantRequest,
+        *,
+        include_history: bool = True,
+    ) -> str:
         """Render the user-side text for the model call."""
         mode = getattr(request, "mode", "grounded") or "grounded"
         if mode == "open":
-            return _render_open_user_message(request)
-        return _render_grounded_user_message(request)
+            return _render_open_user_message(request, include_history=include_history)
+        return _render_grounded_user_message(request, include_history=include_history)
 
 
 def _render_language_instruction_block(language: str) -> str:
@@ -491,7 +609,16 @@ def _render_business_context_block(ctx: AssistantContext) -> list[str]:
     return parts
 
 
-def _render_grounded_user_message(request: AssistantRequest) -> str:
+def _render_grounded_user_message(
+    request: AssistantRequest,
+    *,
+    include_history: bool = True,
+) -> str:
+    if _is_general_educational_request(request):
+        return _render_general_educational_user_message(request)
+    if _needs_clarification_request(request):
+        return _render_clarification_user_message(request)
+
     parts = _render_business_context_block(request.context)
 
     # H7.9R+ — inject the Task Framing block at the top so the
@@ -509,7 +636,7 @@ def _render_grounded_user_message(request: AssistantRequest) -> str:
         parts.append("")
         parts.append(frame.framing_block)
 
-    if request.history:
+    if include_history and request.history:
         parts.append("")
         parts.append("CONVERSATION HISTORY")
         for turn in request.history:
@@ -551,6 +678,9 @@ def _render_grounded_user_message(request: AssistantRequest) -> str:
     if _is_ranked_evidence(getattr(request, "ranked_evidence", None)):
         parts.append("")
         parts.append(_render_ranked_registry_block(request))
+    else:
+        parts.append("")
+        parts.append(_render_unranked_registry_block(request))
     if getattr(request, "language", "en") == "kn":
         lang_block = _render_language_instruction_block("kn")
         if lang_block:
@@ -563,17 +693,21 @@ def _render_grounded_user_message(request: AssistantRequest) -> str:
     return "\n".join(parts)
 
 
-def _render_open_user_message(request: AssistantRequest) -> str:
-    """Open-mode prompt: includes business context when profile exists."""
+def _render_open_user_message(
+    request: AssistantRequest,
+    *,
+    include_history: bool = True,
+) -> str:
+    """Open-mode prompt: excludes private context/history on general definitions and clarifications."""
+    if _is_general_educational_request(request):
+        return _render_general_educational_user_message(request)
+    if _needs_clarification_request(request):
+        return _render_clarification_user_message(request)
+
     ctx = request.context
     parts: list[str] = []
 
-    has_profile = (
-        ctx.legal_name != "unknown"
-        or ctx.overall_business_score > 0
-        or ctx.annual_revenue_inr > 0
-        or ctx.industry != "unknown"
-    )
+    has_profile = _has_business_profile(ctx)
 
     if has_profile:
         parts.extend(_render_business_context_block(ctx))
@@ -596,7 +730,7 @@ def _render_open_user_message(request: AssistantRequest) -> str:
         parts.append("")
         parts.append(frame.framing_block)
 
-    if request.history:
+    if include_history and request.history:
         parts.append("")
         parts.append("CONVERSATION HISTORY")
         for turn in request.history:
@@ -614,10 +748,10 @@ def _render_open_user_message(request: AssistantRequest) -> str:
             parts.append("")
             parts.append(_render_ranked_registry_block(request))
         else:
-            registry = EvidenceRegistry(ctx)
-            if registry.count > 0:
+            block = _render_unranked_registry_block(request, allow_empty=False)
+            if block:
                 parts.append("")
-                parts.append(registry.to_prompt_block())
+                parts.append(block)
 
     if getattr(request, "language", "en") == "kn":
         lang_block = _render_language_instruction_block("kn")
@@ -725,6 +859,32 @@ def _render_reasoning_trace(request: AssistantRequest) -> str:
 
     lines.append("=== END REASONING TRACE ===")
     return "\n".join(lines)
+
+
+def _render_unranked_registry_block(
+    request: AssistantRequest,
+    *,
+    allow_empty: bool = True,
+) -> str:
+    """Render an explicit ``request.evidence_registry`` or build one from context.
+
+    When ``request.evidence_registry`` is explicitly supplied (even if empty, to
+    enforce evidence exclusions), it is rendered verbatim without falling back to
+    the full context. When no registry entries exist and ``allow_empty`` is True,
+    returns an explicit missing-evidence limitation rather than inventing IDs.
+    """
+    explicit = getattr(request, "evidence_registry", None)
+    if explicit is not None:
+        if getattr(explicit, "count", 0) > 0 or allow_empty:
+            return explicit.to_prompt_block()
+        return ""
+
+    from app.services.ai.providers.evidence_registry import EvidenceRegistry
+
+    registry = EvidenceRegistry(request.context)
+    if registry.count > 0 or allow_empty:
+        return registry.to_prompt_block()
+    return ""
 
 
 def _render_ranked_registry_block(request: AssistantRequest) -> str:

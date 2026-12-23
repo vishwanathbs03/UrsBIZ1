@@ -40,6 +40,13 @@ def build_fallback_claim_aware(request: Any) -> dict[str, Any]:
     context = getattr(request, "context", None)
     if context is None:
         return _empty_payload()
+    if (
+        getattr(context, "business_id", 0) == 0
+        and getattr(context, "legal_name", "unknown") == "unknown"
+        and (getattr(context, "overall_business_score", 0) or 0) == 0
+        and (getattr(context, "annual_revenue_inr", 0) or 0) == 0
+    ):
+        return _empty_payload()
 
     claims: list[dict] = []
     recommendations: list[dict] = []
@@ -148,8 +155,8 @@ def _empty_payload() -> dict[str, Any]:
         "assumptions": [],
         "limitations": ["Business profile not yet available."],
         "narrative": "",
-        "server_confidence": 0,
-        "server_confidence_rationale": "no AssistantContext available",
+        "server_confidence": None,
+        "server_confidence_rationale": "unscored fallback — no AssistantContext available",
         "numeric_conflicts": [],
         "server_audit": {"source": "deterministic_fallback", "empty": True},
         "claim_audit": {
@@ -231,8 +238,8 @@ def _build_fallback_audit(
         "assumptions": [],
         "limitations": ["Business profile not yet available."],
         "narrative": "",
-        "server_confidence": 0,
-        "server_confidence_rationale": "no AssistantContext available",
+        "server_confidence": None,
+        "server_confidence_rationale": "unscored fallback — no AssistantContext available",
         "numeric_conflicts": [],
         "server_audit": {"source": "deterministic_fallback", "empty": True},
     }

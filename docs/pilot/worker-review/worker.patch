@@ -1,0 +1,348 @@
+--- a/backend/app/services/audit_worker_service.py
++++ b/backend/app/services/audit_worker_service.py
+@@ -671,6 +671,33 @@
+ 
+         return job_id
+ 
++    @staticmethod
++    def _finish_claim(
++        worker_engine: Engine, *, row_id: int, job_id: str, owner: str,
++        attempt: int, status: Literal["PENDING", "FAILED", "COMPLETED"],
++        result: dict[str, Any] | None = None, error: str | None = None,
++    ) -> bool:
++        """A claim generation is never reused, even if the worker name is reused.
++
++        An expired worker can finish until another worker reclaims its job. The
++        conditional update arbitrates that race under the database's row lock.
++        """
++        with worker_engine.begin() as conn:
++            updated = conn.execute(
++                text("""
++                    UPDATE public.audit_worker_jobs
++                    SET status = :status, updated_at = NOW(),
++                        result_json = :result, error_message = :error
++                    WHERE id = :row_id AND job_id = :job_id AND status = 'CLAIMED'
++                      AND lease_owner = :owner AND attempts = :attempt
++                    RETURNING id
++                """),
++                {"row_id": row_id, "job_id": job_id, "owner": owner,
++                 "attempt": attempt, "status": status, "error": error,
++                 "result": json.dumps(result) if result is not None else None},
++            ).scalar_one_or_none()
++        return updated is not None
++
+     @classmethod
+     def claim_and_process_job(
+         cls,
+@@ -693,14 +720,26 @@
+                         SELECT id, job_id, business_id, job_type, idempotency_key,
+                                encrypted_auth_context, payload_json, attempts, max_attempts
+                         FROM public.audit_worker_jobs
+-                        WHERE status = 'PENDING' OR (status = 'CLAIMED' AND lease_expires_at < NOW())
+-                        ORDER BY created_at
++                        WHERE attempts < max_attempts
++                          AND (status = 'PENDING' OR (status = 'CLAIMED' AND lease_expires_at < NOW()))
++                        ORDER BY created_at, id
+                         FOR UPDATE SKIP LOCKED
+                         LIMIT 1
+                     """)
+                 ).fetchone()
+ 
+                 if not job_row:
++                    # We cannot infer whether an abandoned final attempt committed.
++                    # Leave its evidence alone for reconciliation. Never claim N+1.
++                    exhausted = conn.execute(text("""
++                        SELECT job_id FROM public.audit_worker_jobs
++                        WHERE attempts >= max_attempts AND
++                            (status = 'PENDING' OR (status = 'CLAIMED' AND lease_expires_at < NOW()))
++                        ORDER BY created_at, id LIMIT 1
++                    """)).scalar_one_or_none()
++                    if exhausted is not None:
++                        return {"job_id": exhausted, "status": "RECONCILIATION_REQUIRED",
++                                "acknowledged": False}
+                     return None
+ 
+                 job_db_id = job_row[0]
+@@ -748,7 +787,8 @@
+                     kms_provider=kms_provider,
+                     worker_engine=worker_engine,
+                     idp_public_key_pem=idp_public_key_pem,
+-                    request_nonce=payload.get("nonce"),
++                    request_nonce=(str(payload.get("nonce") or "").strip() or
++                                   hashlib.sha256(f"URSBIZ_OP:{idempotency_key}".encode("utf-8")).hexdigest()[:32]),
+                 )
+                 result = {"reversal_id": reversal_id, "status": "COMMITTED"}
+             elif job_type == "TRANSITION_CHECKPOINT":
+@@ -763,35 +803,34 @@
+             else:
+                 raise ValueError(f"Unknown job_type: {job_type}")
+ 
+-            # Mark COMPLETED
+-            with worker_engine.connect() as conn:
+-                with conn.begin():
+-                    conn.execute(
+-                        text("""
+-                            UPDATE public.audit_worker_jobs
+-                            SET status = 'COMPLETED',
+-                                result_json = :res,
+-                                updated_at = NOW()
+-                            WHERE id = :id
+-                        """),
+-                        {"res": json.dumps(result), "id": job_db_id},
+-                    )
+-
+-            return {"job_id": job_id, "status": "COMPLETED", "result": result}
+-
+-        except Exception as e:
+-            # Mark FAILED or return to PENDING if attempts < max_attempts
+-            new_status = "FAILED" if attempts >= max_attempts else "PENDING"
+-            with worker_engine.connect() as conn:
+-                with conn.begin():
+-                    conn.execute(
+-                        text("""
+-                            UPDATE public.audit_worker_jobs
+-                            SET status = :st,
+-                                error_message = :err,
+-                                updated_at = NOW()
+-                            WHERE id = :id
+-                        """),
+-                        {"st": new_status, "err": str(e), "id": job_db_id},
+-                    )
+-            return {"job_id": job_id, "status": new_status, "error": str(e)}
++        except Exception as exc:
++            new_status: Literal["PENDING", "FAILED", "COMPLETED"] = (
++                "FAILED" if attempts >= max_attempts else "PENDING"
++            )
++            # Do not store SQL bind parameters, tokens or signing material.
++            original = getattr(exc, "orig", exc)
++            detail = type(original).__name__
++            if getattr(original, "pgcode", None) == "42883":
++                procedure = {"AR_REVERSAL": "record_ar_allocation_reversal",
++                             "AP_REVERSAL": "record_ap_allocation_reversal",
++                             "TRANSITION_CHECKPOINT": "record_transition_checkpoint"}.get(job_type)
++                if procedure:
++                    detail += f" while calling {procedure}"
++            error: str | None = detail
++        else:
++            new_status = "COMPLETED"
++            error = None
++
++        # Keep acknowledgement failures outside the execution try/except. A
++        # failed acknowledgement must not be turned into a new failure write.
++        acknowledged = cls._finish_claim(
++            worker_engine, row_id=job_db_id, job_id=job_id, owner=lease_owner,
++            attempt=attempts, status=new_status,
++            result=result if new_status == "COMPLETED" else None, error=error,
++        )
++        if not acknowledged:
++            return {"job_id": job_id, "status": "STALE_CLAIM", "acknowledged": False,
++                    "lease_owner": lease_owner, "attempts": attempts}
++        if error is not None:
++            return {"job_id": job_id, "status": new_status, "error": error}
++        return {"job_id": job_id, "status": "COMPLETED", "result": result}
+--- a/backend/app/workers/audit_worker.py
++++ b/backend/app/workers/audit_worker.py
+@@ -99,6 +99,12 @@
+             kms_provider=kms_provider,
+             lease_owner=args.worker_id,
+         )
++        if res and res["status"] == "RECONCILIATION_REQUIRED":
++            print(f"[AUDIT WORKER] Review job {res['job_id']} before retrying. Outcome unknown.", file=sys.stderr)
++            return 2
++        if res and res["status"] == "STALE_CLAIM":
++            print(f"[AUDIT WORKER] Job {res['job_id']} was reclaimed. Late result ignored.")
++            return 0
+         if res:
+             print(f"[AUDIT WORKER] Processed job {res.get('job_id')}: status={res.get('status')}")
+         else:
+--- a/backend/tests/test_wave11_retry_and_lifecycle.py
++++ b/backend/tests/test_wave11_retry_and_lifecycle.py
+@@ -344,9 +344,7 @@
+     ) -> None:
+         """Real PostgreSQL proof: checks whether stale worker-1 ACK is fenced when worker-2 holds lease.
+ 
+-        Uses audit_worker_jobs directly as ursbiz_kms_worker with NO temporary SP.
+-        Currently FAILS openly because audit_worker_service.py:771 updates WHERE id = :id
+-        without AND lease_owner = :owner AND attempts = :att fencing.
++        Calls the same acknowledgement method used on success and failure.
+         """
+         adm, app, kms = pg_engines
+         fix = real_pg_fixture
+@@ -378,20 +376,10 @@
+                     {"j": job_id},
+                 ).scalar_one()
+ 
+-        # Execute the exact UPDATE statement currently used by AuditWorkerService (lines 771-776).
+-        with kms.connect() as conn:
+-            with conn.begin():
+-                res = conn.execute(
+-                    text("""
+-                        UPDATE public.audit_worker_jobs
+-                        SET status = 'COMPLETED',
+-                            result_json = :res,
+-                            updated_at = NOW()
+-                        WHERE id = :id
+-                    """),
+-                    {"res": json.dumps({"reversal_id": 999, "writer": "stale-worker-1"}), "id": job_db_id},
+-                )
+-                affected = res.rowcount
++        affected = AuditWorkerService._finish_claim(
++            kms, row_id=job_db_id, job_id=job_id, owner="worker-1", attempt=1,
++            status="COMPLETED", result={"reversal_id": 999, "writer": "stale-worker-1"},
++        )
+ 
+         with adm.connect() as conn:
+             status_after, owner_after = conn.execute(
+--- /dev/null
++++ b/backend/tests/test_claim_fencing.py
+@@ -0,0 +1,150 @@
++"""PostgreSQL regressions. Only use a disposable local database with no active workers."""
++from unittest.mock import patch
++
++import pytest
++from sqlalchemy import text
++
++from test_wave11_d2_d7_diagnostics import (
++    AuditWorkerService, TestIdentityAuthority as Identity, WorkerContextEncryption,
++    _isolate_other_pending_jobs, _restore_other_jobs, pg_engines, d7_fixture,
++)
++
++
++@pytest.fixture()
++def queue(pg_engines, d7_fixture):
++    admin, app, worker = pg_engines
++    identity = Identity()
++    private, public = WorkerContextEncryption.generate_keypair()
++    fix = d7_fixture
++
++    def enqueue(label):
++        return AuditWorkerService.enqueue_job(
++            business_id=fix["biz_id"], job_type="TRANSITION_CHECKPOINT",
++            idempotency_key=label + fix["suffix"], worker_public_key_pem=public,
++            auth_token=identity.mint_token(subject=fix["owner_id"]),
++            payload={"transition_id": label + fix["suffix"]}, app_engine=app,
++        )
++
++    def run(owner):
++        return AuditWorkerService.claim_and_process_job(
++            worker_engine=worker, worker_private_key_pem=private,
++            idp_public_key_pem=identity.public_key_pem, kms_provider=fix["kms_provider"],
++            lease_owner=owner,
++        )
++
++    job = enqueue("first")
++    other = _isolate_other_pending_jobs(admin, job)
++    try:
++        yield admin, job, enqueue, run
++    finally:
++        _restore_other_jobs(admin, other)
++
++
++def _current(admin, job):
++    with admin.connect() as db:
++        return db.execute(text("SELECT * FROM audit_worker_jobs WHERE job_id=:j"), {"j": job}).mappings().one()
++
++
++@pytest.mark.parametrize("late_failure", [False, True])
++@pytest.mark.parametrize("replacement", ["different", "original"])
++@pytest.mark.parametrize("finish_first", [False, True])
++def test_claim_generation_guards_entire_row(queue, late_failure, replacement, finish_first):
++    """Nest two workers deterministically. Each claim, read and ACK has its own DB transaction."""
++    admin, job, _, run = queue
++    snapshots = []
++    calls = 0
++
++    def work(**kwargs):
++        nonlocal calls
++        calls += 1
++        if calls == 1:
++            with admin.begin() as db:
++                db.execute(text("UPDATE audit_worker_jobs SET lease_expires_at=NOW()-INTERVAL '1 second' "
++                                "WHERE job_id=:j"), {"j": job})
++            if finish_first:
++                assert run(replacement)["status"] == "COMPLETED"
++                snapshots.append(_current(admin, job))
++            else:
++                # Pause the replacement just before its real conditional ACK.
++                with patch.object(AuditWorkerService, "_finish_claim", side_effect=intercept):
++                    assert run(replacement)["status"] == "STALE_CLAIM"
++                snapshots.append(_current(admin, job))
++            if late_failure:
++                raise ValueError("obsolete")
++            return {"worker": "old"}
++        return {"worker": "new"}
++
++    pending = []
++    def intercept(*args, **kwargs):
++        pending.append((args, kwargs))
++        return False
++
++    with patch.object(AuditWorkerService, "execute_transition_checkpoint", side_effect=work):
++        result = run("original")
++    assert len(snapshots) == 1
++    before = snapshots[0]
++    assert before["status"] == ("COMPLETED" if finish_first else "CLAIMED")
++    assert before["attempts"] == 2 and before["lease_owner"] == replacement
++    assert result["status"] == "STALE_CLAIM" and result["acknowledged"] is False
++    assert dict(_current(admin, job)) == dict(before)
++    if pending:
++        args, kwargs = pending[0]
++        assert AuditWorkerService._finish_claim(*args, **kwargs)
++        assert not AuditWorkerService._finish_claim(*args, **kwargs)
++    assert _current(admin, job)["status"] == "COMPLETED"
++
++
++def test_exhausted_row_does_not_starve_next_job(queue):
++    admin, job, enqueue, run = queue
++    with admin.begin() as db:
++        db.execute(text("UPDATE audit_worker_jobs SET status='CLAIMED', attempts=max_attempts, "
++                        "lease_owner='abandoned', lease_expires_at=NOW()-INTERVAL '1 minute' "
++                        "WHERE job_id=:j"), {"j": job})
++    before = _current(admin, job)
++    healthy = enqueue("next")
++    with patch.object(AuditWorkerService, "execute_transition_checkpoint", return_value={"status": "ok"}) as execute:
++        receipt = run("next-worker")
++        assert receipt["job_id"] == healthy and receipt["status"] == "COMPLETED"
++        notice = run("next-worker")
++        assert notice["job_id"] == job and notice["status"] == "RECONCILIATION_REQUIRED"
++        assert execute.call_count == 1
++    assert dict(_current(admin, job)) == dict(before)
++
++
++def test_current_failure_retries_without_leaking_raw_error(queue):
++    admin, job, _, run = queue
++    with patch.object(AuditWorkerService, "execute_transition_checkpoint",
++                      side_effect=[ValueError("private details"), {"status": "ok"}]):
++        result = run("current")
++        assert result["status"] == "PENDING" and result["error"] == "ValueError"
++        assert _current(admin, job)["error_message"] == "ValueError"
++        assert run("current")["status"] == "COMPLETED"
++    after = _current(admin, job)
++    assert after["attempts"] == 2 and after["error_message"] is None
++
++
++def test_unreclaimed_expired_worker_can_still_finish(queue):
++    admin, job, _, run = queue
++
++    def finish_after_expiry(**kwargs):
++        with admin.begin() as db:
++            db.execute(text("UPDATE audit_worker_jobs SET lease_expires_at=NOW()-INTERVAL '1 second' "
++                            "WHERE job_id=:j"), {"j": job})
++        return {"status": "ok"}
++
++    with patch.object(AuditWorkerService, "execute_transition_checkpoint", side_effect=finish_after_expiry):
++        assert run("current")["status"] == "COMPLETED"
++    assert _current(admin, job)["attempts"] == 1
++
++
++def test_last_current_failure_stops_at_configured_attempt_count(queue):
++    admin, job, _, run = queue
++    limit = _current(admin, job)["max_attempts"]
++    with patch.object(AuditWorkerService, "execute_transition_checkpoint", side_effect=ValueError("cannot finish")) as op:
++        for attempt in range(1, limit + 1):
++            response = run("current")
++            assert response["status"] == ("PENDING" if attempt < limit else "FAILED")
++        idle = run("current")
++        assert idle is None or idle.get("job_id") != job
++        assert op.call_count == limit
++    assert _current(admin, job)["attempts"] == limit

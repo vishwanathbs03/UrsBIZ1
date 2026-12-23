@@ -135,8 +135,8 @@ class OllamaProvider:
                 f"Ollama not reachable at {self._base_url}."
             )
         url = f"{self._base_url}/api/generate"
-        # H7.8C — mode-aware system prompt + user message.
-        system = AssistantPromptBuilder.system_message(request.mode)
+        # H7.8C — mode- and privacy-path-aware system prompt + user message.
+        system = AssistantPromptBuilder.system_message_for_request(request)
         user = AssistantPromptBuilder.render_user_message(request)
         payload: dict[str, Any] = {
             "model": self._model,

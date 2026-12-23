@@ -69,7 +69,9 @@ export interface DecisionBaselineSnapshot {
   annual_revenue_inr?: number;
   average_order_value_inr?: number;
   total_orders?: number;
-  repeat_customer_rate_pct?: number;
+  repeat_customer_rate_pct?: number | null;
+  repeat_rate_unavailable_reason?: string | null;
+  eligible_buyers?: number;
   top_product_name?: string;
   overall_health_score?: number;
   [key: string]: unknown;

@@ -1,0 +1,4 @@
+invoice_id,buyer_alias,invoice_date,due_date,gross_inr,review_state,next_step
+A-101,Buyer A,2026-11-10,2026-12-10,36000,PROMISE_OPEN,Check Thursday receipt before follow-up
+B-102,Buyer B,2026-11-08,2026-12-08,40000,DISPUTED,Resolve quantity dispute internally
+C-103,Buyer C,2026-11-05,2026-12-05,28000,PAID_CLAIM_UNMATCHED,Check the receipt before contact

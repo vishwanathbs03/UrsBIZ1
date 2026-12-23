@@ -1,65 +1,110 @@
-"""Pytest configuration for the UrsBiz backend test suite.
+"""Pytest configuration and strict resource-isolation guards for UrsBiz backend tests.
 
 Goal
 ----
-Eliminate two classes of pre-existing failure that surface when the
-full 172-test suite is run end-to-end:
+1. **Never clobber developer or demo databases.** Earlier revisions deleted
+   ``backend/atlas_ai.db`` and ``backend/hackathon_demo.db`` before collection.
+   Instead, each pytest session allocates its own unique temporary workspace
+   directory via ``tempfile.mkdtemp(prefix="ursbiz_pytest_")`` and binds SQLAlchemy
+   to a fresh SQLite database inside that directory (unless the caller
+   explicitly opts into an external database URL such as CI PostgreSQL via
+   ``URSBIZ_PYTEST_USE_EXTERNAL_DB=1`` or passes ``sqlite:///:memory:``).
 
-1. **Rate-limit cascade.** The ``RateLimitMiddleware`` in
-   ``app.middleware.security`` is a per-process sliding-window
-   limiter keyed by client IP. ``fastapi.testclient.TestClient``
-   reports its client host as ``"testclient"`` (a hostname, not
-   an IP), so the loopback exception does not apply and every
-   test request counts against the global 120 req / 60 s
-   budget. With 26 API-level tests each registering → logging in
-   → posting business data → calling protected endpoints, we
-   blow through the budget and the next 429 cascades into a
-   401 on the *next* test (rate-limit stops the request
-   before the protected handler runs).
-   Rate-limit is controlled by the public ``RATE_LIMIT_ENABLED``
-   setting flag — disabling it for tests is the documented
-   "off" path and matches production behaviour at the edge
-   (``rate_limit_enabled=false`` is what the validator suggests
-   for environments where it is not needed).
+2. **Cleanup operates ONLY on newly created test resources.**
+   ``_CREATED_TEMP_ROOTS`` records every temporary root created by this pytest
+   session. ``cleanup_created_test_resources`` refuses to delete or modify any
+   path outside ``_CREATED_TEMP_ROOTS``, ensuring pre-existing local databases
+   (``atlas_ai.db``, ``hackathon_demo.db``, ``ursbiz.db``, etc.) remain untouched.
 
-2. **Shared database state.** Several test modules set
-   ``DATABASE_URL`` to a persistent SQLite file (e.g.
-   ``atlas_ai.db``) and call ``Base.metadata.create_all``. The
-   file is not wiped between pytest runs, so unique-constraint
-   violations accumulate (``serviceuser@example.com``,
-   ``kpiuser@example.com``, etc.). We wipe these persisted
-   files BEFORE any test module is imported so that each
-   test's own ``Base.metadata.create_all`` rebuilds the
-   schema from scratch.
-
-This conftest deliberately does not touch any module under
-``app/`` — the product behaviour is unchanged. Every fix is
-test-infrastructure only.
+3. **Rate-limit isolation for in-process TestClient runs.**
+   ``RATE_LIMIT_ENABLED=false`` defaults before importing ``app.main`` so
+   high-volume synthetic API tests do not exhaust the loopback sliding window.
 """
 
 from __future__ import annotations
 
+import atexit
 import os
+import shutil
+import tempfile
 from pathlib import Path
+from typing import Iterable
+
+import pytest
 
 # ---------------------------------------------------------------------------
-# Pre-collection env setup
+# Pre-collection env & isolated temp workspace setup
 # ---------------------------------------------------------------------------
-# ``RATE_LIMIT_ENABLED=false`` must be visible before any test
-# module imports ``app.main`` (which builds the FastAPI app
-# and installs the rate-limit middleware). Setting it at
-# conftest import time — which happens before pytest starts
-# collecting test modules — is the cheapest way to guarantee
-# ordering.
-#
-# This is the documented opt-out path; production behaviour
-# (the default ``true``) is untouched.
+os.environ.setdefault("APP_ENV", "test")
 os.environ.setdefault("RATE_LIMIT_ENABLED", "false")
+os.environ.setdefault("JWT_SECRET_KEY", "test-secret-32-bytes-long-key-12345")
+
+# Track ONLY directories newly allocated by this pytest session.
+_CREATED_TEMP_ROOTS: list[Path] = []
+_SESSION_TEMP_ROOT = Path(tempfile.mkdtemp(prefix="ursbiz_pytest_")).resolve()
+_CREATED_TEMP_ROOTS.append(_SESSION_TEMP_ROOT)
+_SESSION_DB_PATH = _SESSION_TEMP_ROOT / "ursbiz_test.db"
+
+_use_external = os.environ.get("URSBIZ_PYTEST_USE_EXTERNAL_DB") == "1"
+_requested_db = os.environ.get("DATABASE_URL", "").strip()
+
+if not _use_external and _requested_db != "sqlite:///:memory:":
+    os.environ["DATABASE_URL"] = f"sqlite:///{_SESSION_DB_PATH.as_posix()}"
+
+os.environ.setdefault("UPLOAD_STORAGE_DIR", str(_SESSION_TEMP_ROOT / "uploads"))
 
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
+def is_created_test_resource(candidate: Path) -> bool:
+    """Return True iff *candidate* is one of, or strictly inside, _CREATED_TEMP_ROOTS."""
+    try:
+        resolved = candidate.resolve()
+    except OSError:
+        return False
+    for root in _CREATED_TEMP_ROOTS:
+        try:
+            root_resolved = root.resolve()
+        except OSError:
+            continue
+        if resolved == root_resolved or root_resolved in resolved.parents:
+            return True
+    return False
+
+
+def cleanup_created_test_resources(
+    candidates: Iterable[Path] | None = None,
+) -> dict[str, list[str]]:
+    """Remove ONLY resources created during this pytest session.
+
+    Any path outside ``_CREATED_TEMP_ROOTS`` (for example, pre-existing
+    ``atlas_ai.db`` or ``hackathon_demo.db`` files) is intentionally skipped
+    and reported under ``skipped_external`` rather than deleted or truncated.
+    """
+    removed: list[str] = []
+    skipped_external: list[str] = []
+    targets = list(candidates) if candidates is not None else list(_CREATED_TEMP_ROOTS)
+
+    for target in targets:
+        target_path = Path(target)
+        if not is_created_test_resource(target_path):
+            skipped_external.append(str(target_path))
+            continue
+        if not target_path.exists():
+            continue
+        try:
+            if target_path.is_dir():
+                shutil.rmtree(target_path, ignore_errors=False)
+            else:
+                target_path.unlink()
+            removed.append(str(target_path))
+        except OSError:
+            # Windows SQLite handles may remain until engine.dispose() runs;
+            # ignore_errors cleanup tries once more best-effort.
+            if target_path.is_dir():
+                shutil.rmtree(target_path, ignore_errors=True)
+                if not target_path.exists():
+                    removed.append(str(target_path))
+
+    return {"removed": removed, "skipped_external": skipped_external}
 
 
 def _backend_root() -> Path:
@@ -67,82 +112,72 @@ def _backend_root() -> Path:
     return Path(__file__).resolve().parent.parent
 
 
-def _wipe_persistent_db_files() -> None:
-    """Drop tables in the persistent SQLite files the tests use.
+# Bind settings + SQLAlchemy engine early to the isolated session DB so
+# any module importing ``app.utils.database`` afterwards inherits it cleanly.
+from app.config.settings import get_settings  # noqa: E402
 
-    The tests share a couple of SQLite files (atlas_ai.db,
-    hackathon_demo.db). ``Base.metadata.create_all`` only
-    creates missing tables — it does NOT purge existing rows.
-    Test modules that hard-code emails (e.g.
-    ``serviceuser@example.com``) therefore fail on the
-    second pytest run with a UNIQUE constraint error.
+get_settings.cache_clear()
+from app.utils.database import EXPECTED_HEAD_REVISION, Base, engine  # noqa: E402
+import app.models  # noqa: E402,F401  (register all ORM models)
 
-    Earlier versions used ``Base.metadata.drop_all`` against
-    a throw-away engine, but the application engine had
-    already cached a connection to the same file by the time
-    the test module ran its ``create_all`` — so the drop was
-    effectively a no-op against the file that mattered. The
-    reliable fix is to **delete the file itself** before
-    each pytest run, so ``create_all`` rebuilds the schema
-    from scratch against a clean SQLite.
-    """
-    backend = _backend_root()
-    # Defer the SQLAlchemy import until the function is called
-    # so the test module's own DATABASE_URL is not affected by
-    # an early import of ``app.utils.database`` (which would
-    # build the application engine against the wrong URL).
-    candidates = [backend / "atlas_ai.db", backend / "hackathon_demo.db"]
-    for db_path in candidates:
-        if not db_path.exists():
-            continue
-        try:
-            db_path.unlink()
-        except OSError:
-            # File is locked by a still-open connection (e.g.
-            # from a prior pytest run that did not close its
-            # session). Fall back to drop_all on a fresh
-            # engine so we at least empty the tables.
-            from sqlalchemy import create_engine  # noqa: PLC0415
-            from app.utils.database import Base  # noqa: PLC0415
-
-            engine = create_engine(
-                f"sqlite:///{db_path}".replace("\\", "/"),
-                future=True,
-            )
-            try:
-                Base.metadata.drop_all(bind=engine)
-            finally:
-                engine.dispose()
+Base.metadata.create_all(bind=engine)
 
 
-# ---------------------------------------------------------------------------
-# pytest_configure — runs after conftest is loaded, before any
-# test module is imported. This is the earliest hook pytest
-# gives us for "do something before collection".
-# ---------------------------------------------------------------------------
+def pytest_unconfigure(config: pytest.Config) -> None:
+    """Close ORM sessions, dispose pools, and clean ONLY session-created temp dirs."""
+    try:
+        import gc
+        from sqlalchemy.orm import close_all_sessions
 
-import pytest  # noqa: E402  (after env-var setup)
+        close_all_sessions()
+        engine.dispose()
+        gc.collect()
+    except Exception:
+        pass
+    cleanup_created_test_resources()
 
 
-def pytest_configure(config: pytest.Config) -> None:
-    """Wipe shared SQLite test databases BEFORE any test module loads.
+atexit.register(cleanup_created_test_resources)
 
-    Pytest calls this hook after loading conftest.py but
-    before importing any test module. The test modules each
-    set ``DATABASE_URL`` at top-level and call
-    ``Base.metadata.create_all`` at top-level as well — so
-    wiping the persistent DB files here gives each test a
-    clean schema the moment the module's ``create_all`` runs.
-    """
-    _wipe_persistent_db_files()
+
+@pytest.fixture(autouse=True)
+def _restore_logging_state():
+    """Preserve root/named logger state across tests so in-process Alembic or lifespan calls
+    cannot disable loggers or evict pytest's caplog handler for later tests."""
+    import logging
+
+    root = logging.getLogger()
+    saved_root_level = root.level
+    saved_root_handlers = list(root.handlers)
+    saved_manager_disable = logging.root.manager.disable
+    saved_loggers = {
+        name: (obj.level, obj.disabled, obj.propagate)
+        for name, obj in list(logging.root.manager.loggerDict.items())
+        if isinstance(obj, logging.Logger)
+    }
+    try:
+        yield
+    finally:
+        logging.disable(saved_manager_disable)
+        root.setLevel(saved_root_level)
+        for handler in list(root.handlers):
+            if handler not in saved_root_handlers:
+                root.removeHandler(handler)
+        for handler in saved_root_handlers:
+            if handler not in root.handlers:
+                root.addHandler(handler)
+        for name, (lvl, dis, prop) in saved_loggers.items():
+            obj = logging.root.manager.loggerDict.get(name)
+            if isinstance(obj, logging.Logger):
+                obj.setLevel(lvl)
+                obj.disabled = dis
+                obj.propagate = prop
 
 
 @pytest.fixture(autouse=True)
 def _ensure_alembic_version():
-    """Ensure whatever engine is active in the test has alembic_version stamped at head revision."""
+    """Ensure active test engine schema and alembic_version head marker exist."""
     from sqlalchemy import text
-    from app.utils.database import EXPECTED_HEAD_REVISION, engine, Base
-    import app.models  # noqa: F401 - ensure all models registered on Base
 
     try:
         Base.metadata.create_all(bind=engine)
@@ -167,3 +202,29 @@ def _ensure_alembic_version():
     except Exception:
         pass
     yield
+
+
+@pytest.fixture(autouse=True)
+def _disable_live_http_for_unit_tests(request, monkeypatch):
+    """Unit tests may use ASGI, MockTransport and local services. Never send to live AI."""
+    if request.node.get_closest_marker("integration"):
+        return
+    import httpx
+
+    sync = httpx.HTTPTransport.handle_request
+    async_send = httpx.AsyncHTTPTransport.handle_async_request
+
+    def check(req):
+        if req.url.host not in {"localhost", "127.0.0.1", "::1"}:
+            raise httpx.ConnectError("Remote HTTP disabled for isolated tests", request=req)
+
+    def local_sync(self, req):
+        check(req)
+        return sync(self, req)
+
+    async def local_async(self, req):
+        check(req)
+        return await async_send(self, req)
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", local_sync)
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", local_async)

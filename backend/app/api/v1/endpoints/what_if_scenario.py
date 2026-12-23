@@ -28,6 +28,7 @@ from app.schemas.what_if_scenario import (
     ScenarioUpdateRequest,
     SimulationResult,
 )
+from app.services.rbac_service import BusinessContext, Permission, RBACService
 from app.services.what_if_scenario_service import WhatIfScenarioService
 from app.utils.database import get_db
 
@@ -36,17 +37,13 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/scenarios", tags=["what-if-scenarios"])
 
 
-def _resolve_business_id(current_user: User) -> int:
-    """Resolves active business ID with explicit 404 when user has no business."""
-    biz_id = current_user.active_business_id
-    if not biz_id and getattr(current_user, "businesses", None):
-        biz_id = current_user.businesses[0].id
-    if not biz_id:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="No active business profile found. Please create a business profile first.",
-        )
-    return biz_id
+def _resolve_business_context(
+    current_user: User, db: Session, perm: Permission
+) -> BusinessContext:
+    """Resolve active business context via RBAC and enforce granular permission."""
+    ctx = RBACService.resolve_active_business(user=current_user, db=db)
+    RBACService.check_permission(ctx.role, perm)
+    return ctx
 
 
 @router.post(
@@ -59,18 +56,18 @@ def simulate_scenario(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> SimulationResult:
-    business_id = _resolve_business_id(current_user)
+    ctx = _resolve_business_context(current_user, db, Permission.SIMULATION_RUN)
     service = WhatIfScenarioService(db)
     try:
         return service.simulate(
-            business_id=business_id,
-            owner_id=current_user.id,
+            business_id=ctx.business.id,
+            owner_id=ctx.business.owner_id,
             title=request.title,
             params=request.parameters,
         )
     except ValueError as exc:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=str(exc),
         ) from exc
 
@@ -86,18 +83,18 @@ def save_scenario(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> ScenarioOut:
-    business_id = _resolve_business_id(current_user)
+    ctx = _resolve_business_context(current_user, db, Permission.SIMULATION_RUN)
     service = WhatIfScenarioService(db)
     try:
         scenario = service.save_scenario(
-            business_id=business_id,
-            owner_id=current_user.id,
+            business_id=ctx.business.id,
+            owner_id=ctx.business.owner_id,
             request=request,
         )
         return ScenarioOut.model_validate(scenario)
     except ValueError as exc:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=str(exc),
         ) from exc
 
@@ -111,9 +108,9 @@ def list_scenarios(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> ScenarioListResponse:
-    business_id = _resolve_business_id(current_user)
+    ctx = _resolve_business_context(current_user, db, Permission.DATA_VIEW)
     service = WhatIfScenarioService(db)
-    items = service.list_scenarios(business_id=business_id, owner_id=current_user.id)
+    items = service.list_scenarios(business_id=ctx.business.id, owner_id=ctx.business.owner_id)
     return ScenarioListResponse(
         items=[ScenarioOut.model_validate(item) for item in items],
         total=len(items),
@@ -130,11 +127,11 @@ def get_scenario(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> ScenarioOut:
-    business_id = _resolve_business_id(current_user)
+    ctx = _resolve_business_context(current_user, db, Permission.DATA_VIEW)
     service = WhatIfScenarioService(db)
     scenario = service.get_scenario(
-        business_id=business_id,
-        owner_id=current_user.id,
+        business_id=ctx.business.id,
+        owner_id=ctx.business.owner_id,
         scenario_id=scenario_id,
     )
     if not scenario:
@@ -156,11 +153,11 @@ def update_scenario(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> ScenarioOut:
-    business_id = _resolve_business_id(current_user)
+    ctx = _resolve_business_context(current_user, db, Permission.SIMULATION_RUN)
     service = WhatIfScenarioService(db)
     scenario = service.update_scenario(
-        business_id=business_id,
-        owner_id=current_user.id,
+        business_id=ctx.business.id,
+        owner_id=ctx.business.owner_id,
         scenario_id=scenario_id,
         request=request,
     )
@@ -182,11 +179,11 @@ def delete_scenario(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> Response:
-    business_id = _resolve_business_id(current_user)
+    ctx = _resolve_business_context(current_user, db, Permission.DATA_WRITE)
     service = WhatIfScenarioService(db)
     deleted = service.delete_scenario(
-        business_id=business_id,
-        owner_id=current_user.id,
+        business_id=ctx.business.id,
+        owner_id=ctx.business.owner_id,
         scenario_id=scenario_id,
     )
     if not deleted:
@@ -207,16 +204,16 @@ def compare_scenarios(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> ScenarioCompareResponse:
-    business_id = _resolve_business_id(current_user)
+    ctx = _resolve_business_context(current_user, db, Permission.DATA_VIEW)
     service = WhatIfScenarioService(db)
     try:
         return service.compare_scenarios(
-            business_id=business_id,
-            owner_id=current_user.id,
+            business_id=ctx.business.id,
+            owner_id=ctx.business.owner_id,
             scenario_ids=request.scenario_ids,
         )
     except ValueError as exc:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=str(exc),
         ) from exc

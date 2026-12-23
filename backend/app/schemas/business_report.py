@@ -23,6 +23,7 @@ class ReportType(str, Enum):
     GOALS_PROGRESS = "goals_progress"
     DATA_QUALITY_AUDIT = "data_quality_audit"
     SCENARIO_COMPARISON = "scenario_comparison"
+    WEEKLY_CASH_HANDOVER = "weekly_cash_handover"
 
 
 class ReportFormat(str, Enum):

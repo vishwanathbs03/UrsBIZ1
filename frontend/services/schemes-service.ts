@@ -31,8 +31,12 @@ export interface SchemeItem {
   min_turnover?: number;
   official_authority: string;
   official_source_url: string;
+  official_scope?: string;
+  effective_date?: string | null;
+  review_date?: string | null;
+  owner?: string;
   last_verified: string;
-  verified_status: "verified" | "unverified";
+  verified_status: "verified" | "stale" | "unverified" | "unknown" | "retired_pending_review";
   match_basis: string;
   notes?: string | null;
 }

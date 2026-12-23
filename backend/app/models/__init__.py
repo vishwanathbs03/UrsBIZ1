@@ -17,6 +17,15 @@ from app.models.accounts_receivable import (
     CustomerPayment,
 )
 from app.models.action_item import ActionItem
+from app.models.cash_review import (
+    CashImportBatch,
+    CashObligation,
+    CashOpeningBalance,
+    FollowUpOutcomeEvent,
+    InvoiceReviewState,
+    PaymentPromise,
+    ReceiptAllocationEvent,
+)
 from app.models.audit_chain import (
     AllocationReversal,
     ARAllocationReversal,
@@ -98,6 +107,13 @@ __all__ = [
     "ChatFeedback",
     "FeedbackCategory",
     "ActionItem",
+    "CashOpeningBalance",
+    "CashObligation",
+    "InvoiceReviewState",
+    "PaymentPromise",
+    "CashImportBatch",
+    "ReceiptAllocationEvent",
+    "FollowUpOutcomeEvent",
     "NotificationItem",
     "SalesUpload",
     "SalesTransaction",

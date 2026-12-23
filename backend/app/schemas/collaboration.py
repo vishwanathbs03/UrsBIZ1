@@ -124,6 +124,7 @@ class ApprovalRequestCreate(BaseModel):
 class ApprovalReviewRequest(BaseModel):
     action: str = Field(..., pattern="^(APPROVE|REJECT)$")
     decision_notes: str | None = Field(default=None, max_length=2000)
+    expected_version: int | None = Field(default=None, ge=1)
 
 
 class ApprovalAuditOut(BaseModel):
@@ -153,6 +154,7 @@ class ApprovalRequestOut(BaseModel):
     description: str | None = None
     financial_impact_amount: float | None = None
     status: str
+    version: int = 1
     approver_user_id: int | None = None
     approver_name: str | None = None
     decision_notes: str | None = None

@@ -8,7 +8,7 @@ from app.utils.database import Base
 
 
 class ActionItem(Base):
-    """An action board task item owned by a user."""
+    """An action board task item scoped to a business (or private unassigned legacy/personal bucket)."""
 
     __tablename__ = "action_items"
 
@@ -16,6 +16,19 @@ class ActionItem(Base):
     owner_id: Mapped[int] = mapped_column(
         ForeignKey("users.id", ondelete="CASCADE"),
         nullable=False,
+        index=True,
+    )
+    business_id: Mapped[int | None] = mapped_column(
+        ForeignKey("businesses.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+    )
+    task_scope: Mapped[str] = mapped_column(
+        String(24), nullable=False, default="general", server_default="general"
+    )
+    assigned_to_user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
         index=True,
     )
     title: Mapped[str] = mapped_column(String(200), nullable=False)

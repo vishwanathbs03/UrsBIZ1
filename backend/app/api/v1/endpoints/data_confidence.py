@@ -15,6 +15,7 @@ from app.middleware.auth_deps import get_current_user
 from app.models.user import User
 from app.schemas.data_confidence import DataConfidenceCentreResponse
 from app.services.data_confidence_service import DataConfidenceService
+from app.services.rbac_service import BusinessContext, Permission, RBACService
 from app.utils.database import get_db
 
 logger = logging.getLogger(__name__)
@@ -22,17 +23,11 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/data-confidence", tags=["data-confidence"])
 
 
-def _resolve_business_id(current_user: User) -> int:
-    """Resolves active business ID with explicit 404 when user has no business."""
-    biz_id = current_user.active_business_id
-    if not biz_id and getattr(current_user, "businesses", None):
-        biz_id = current_user.businesses[0].id
-    if not biz_id:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="No active business profile found. Please create a business profile first.",
-        )
-    return biz_id
+def _resolve_business_context(current_user: User, db: Session) -> BusinessContext:
+    """Resolve active business context via RBAC and check DATA_VIEW permission."""
+    ctx = RBACService.resolve_active_business(user=current_user, db=db)
+    RBACService.check_permission(ctx.role, Permission.DATA_VIEW)
+    return ctx
 
 
 @router.get(
@@ -44,12 +39,12 @@ def get_data_confidence(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> DataConfidenceCentreResponse:
-    business_id = _resolve_business_id(current_user)
+    ctx = _resolve_business_context(current_user, db)
     service = DataConfidenceService(db)
     try:
         return service.evaluate_business_confidence(
-            business_id=business_id,
-            owner_id=current_user.id,
+            business_id=ctx.business.id,
+            owner_id=ctx.business.owner_id,
             persist_audit=True,
         )
     except ValueError as exc:
@@ -67,12 +62,13 @@ def get_data_quality_report(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict:
-    business_id = _resolve_business_id(current_user)
+    ctx = _resolve_business_context(current_user, db)
+    business_id = ctx.business.id
     service = DataConfidenceService(db)
     try:
         data = service.evaluate_business_confidence(
             business_id=business_id,
-            owner_id=current_user.id,
+            owner_id=ctx.business.owner_id,
             persist_audit=False,
         )
         return {

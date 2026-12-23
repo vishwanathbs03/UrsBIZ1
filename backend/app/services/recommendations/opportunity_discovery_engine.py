@@ -213,7 +213,11 @@ class OpportunityValidationEngine:
 
         # 2. Churn alarm vs Strong repeat rate conflict
         if "churn" in prob or "lapsed" in prob or "retention" in title:
-            if ctx.customers.repeat_rate_pct >= 60.0 and ctx.customers.repeat_customers >= 3:
+            if (
+                ctx.customers.repeat_rate_pct is not None
+                and ctx.customers.repeat_rate_pct >= 60.0
+                and ctx.customers.repeat_customers >= 3
+            ):
                 conflicts.append(
                     f"Business possesses high repeat customer rate ({ctx.customers.repeat_rate_pct:.1f}%), "
                     "conflicting with widespread customer attrition diagnosis."
@@ -636,7 +640,7 @@ class AutonomousOpportunityScanner:
         tot_cust = ctx.customers.total_customers
         repeat_pct = ctx.customers.repeat_rate_pct
 
-        if tot_cust >= 2 and (repeat_count >= 1 or repeat_pct >= 25.0):
+        if tot_cust >= 2 and repeat_pct is not None and (repeat_count >= 1 or repeat_pct >= 25.0):
             sig = self._compute_evidence_signature(repeat_count, tot_cust, repeat_pct)
             summary = f"{repeat_count} repeat buyers ({repeat_pct:.1f}% repeat rate)"
             hyp_id, ver, v_notes = self._resolve_identity_and_version(

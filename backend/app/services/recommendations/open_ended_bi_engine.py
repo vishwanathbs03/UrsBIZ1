@@ -147,13 +147,20 @@ def _tool_get_sales_trends(ctx: UnifiedRecommendationContext, args: dict[str, An
         elif declining > growing:
             trend_direction = "declining"
 
-    avg_monthly = (s.total_revenue / (s.date_range_days / 30.0)) if s.date_range_days >= 30 else s.total_revenue
+    inclusive_days = int(getattr(s, "inclusive_calendar_days", 0) or 0)
+    if inclusive_days < 1:
+        inclusive_days = int(s.date_range_days or 0) + 1
+    is_partial_period = inclusive_days < 28
+    avg_monthly = (s.total_revenue / (inclusive_days / 30.0)) if not is_partial_period else None
     return {
         "has_sales_data": True,
         "total_revenue": s.total_revenue,
         "trend_direction": trend_direction,
         "date_range_days": s.date_range_days,
-        "average_monthly_revenue": avg_monthly,
+        "elapsed_days": s.date_range_days,
+        "inclusive_calendar_days": inclusive_days,
+        "is_partial_period": is_partial_period,
+        "average_monthly_revenue": round(avg_monthly, 2) if avg_monthly is not None else None,
         "latest_transaction_date": s.latest_transaction_date,
         "interval": parsed.interval,
     }
@@ -174,8 +181,11 @@ def _tool_get_customer_insights(ctx: UnifiedRecommendationContext, args: dict[st
     c = ctx.customers
     return {
         "total_customers": c.total_customers,
+        "eligible_buyers": c.eligible_buyers or c.total_customers,
         "repeat_customers": c.repeat_customers,
         "repeat_rate_pct": c.repeat_rate_pct,
+        "repeat_rate_unavailable_reason": c.repeat_rate_unavailable_reason,
+        "order_identity_warning": c.order_identity_warning,
         "average_order_value": c.average_order_value,
         "top_customers_by_revenue": c.top_customers_by_revenue[: parsed.limit],
         "declining_customers": c.declining_customers[: parsed.limit],
@@ -396,11 +406,31 @@ def _tool_calculate_business_metrics(ctx: UnifiedRecommendationContext, args: di
 
     if metric in ("repeat_rate", "repeat_purchase_rate"):
         c = ctx.customers
+        elig = c.eligible_buyers if c.eligible_buyers > 0 or c.repeat_rate_pct is None else c.total_customers
+        if elig <= 0 or c.repeat_rate_pct is None:
+            reason = c.repeat_rate_unavailable_reason or "no_eligible_identified_buyers"
+            return {
+                "status": "insufficient_data",
+                "metric": "repeat_rate",
+                "repeat_rate_pct": None,
+                "repeat_rate_unavailable_reason": reason,
+                "error": f"Unavailable: {reason.replace('_', ' ')}.",
+                "inputs": {
+                    "repeat_customers": c.repeat_customers,
+                    "eligible_buyers": c.eligible_buyers,
+                    "total_customers": c.total_customers,
+                },
+            }
         return {
             "metric": "repeat_rate",
-            "formula": f"({c.repeat_customers} repeat buyers / {c.total_customers} total buyers) * 100",
+            "repeat_rate_pct": c.repeat_rate_pct,
+            "formula": f"({c.repeat_customers} repeat buyers / {elig} eligible identified buyers) * 100",
             "result": f"{c.repeat_rate_pct:.1f}%",
-            "inputs": {"repeat_customers": c.repeat_customers, "total_customers": c.total_customers},
+            "inputs": {
+                "repeat_customers": c.repeat_customers,
+                "eligible_buyers": elig,
+                "total_customers": c.total_customers,
+            },
         }
     elif metric in ("customer_concentration", "concentration"):
         c = ctx.customers
@@ -435,19 +465,26 @@ def _tool_calculate_business_metrics(ctx: UnifiedRecommendationContext, args: di
         }
     elif metric in ("annualized_revenue", "revenue_growth"):
         s = ctx.sales
-        if s.date_range_days >= 30 and s.total_revenue > 0:
-            annualized = (s.total_revenue / s.date_range_days) * 365.25
+        inclusive_days = int(getattr(s, "inclusive_calendar_days", 0) or 0)
+        if inclusive_days < 1 and s.has_sales_data:
+            inclusive_days = int(s.date_range_days or 0) + 1
+        if inclusive_days >= 30 and s.total_revenue > 0:
+            annualized = (s.total_revenue / inclusive_days) * 365.25
             return {
                 "metric": "annualized_revenue",
-                "formula": f"(₹{s.total_revenue:,.0f} / {s.date_range_days} days) * 365.25",
+                "formula": f"(₹{s.total_revenue:,.0f} / {inclusive_days} inclusive days) * 365.25",
                 "result": f"₹{annualized:,.0f}",
-                "inputs": {"total_revenue": s.total_revenue, "date_range_days": s.date_range_days},
+                "inputs": {
+                    "total_revenue": s.total_revenue,
+                    "elapsed_days": s.date_range_days,
+                    "inclusive_calendar_days": inclusive_days,
+                },
             }
         else:
             return {
                 "status": "insufficient_data",
                 "metric": metric,
-                "error": "Minimum 30 days of sales transactions required to compute annualized revenue.",
+                "error": "Minimum 30 inclusive calendar days of sales transactions required to compute annualized revenue.",
             }
 
     return {"status": "error", "error": "Evaluation failed"}
@@ -1115,13 +1152,20 @@ class OpenEndedBusinessIntelligenceEngine:
         # Customer Insights Evidence
         if "get_customer_insights" in tool_results:
             ci = tool_results["get_customer_insights"]
-            rep_pct = ci.get("repeat_rate_pct", 0.0)
+            rep_pct = ci.get("repeat_rate_pct")
+            rep_reason = ci.get("repeat_rate_unavailable_reason")
             rep_cust = ci.get("repeat_customers", 0)
             tot_cust = ci.get("total_customers", 0)
+            elig_buyers = ci.get("eligible_buyers", tot_cust)
             aov = ci.get("average_order_value", 0.0)
             declining_count = ci.get("declining_count", 0)
+            if rep_pct is not None:
+                rep_str = f"{rep_pct:.1f}% repeat rate ({rep_cust} of {elig_buyers} eligible buyers)"
+            else:
+                reason_txt = (rep_reason or "no_eligible_identified_buyers").replace("_", " ")
+                rep_str = f"repeat rate unavailable ({reason_txt})"
             evidence.append(
-                f"Customer base: {tot_cust} total buyers, {rep_cust} repeat buyers ({rep_pct:.1f}% repeat rate), Average Order Value: ₹{aov:,.0f}."
+                f"Customer base: {tot_cust} identified buyers, {elig_buyers} eligible invoice-backed buyers, {rep_cust} repeat buyers ({rep_str}), Average Order Value: ₹{aov:,.0f}."
             )
             if declining_count > 0:
                 evidence.append(
@@ -1132,23 +1176,32 @@ class OpenEndedBusinessIntelligenceEngine:
                 top_names = [c.get("customer_name") for c in top_custs[:3] if c.get("customer_name")]
                 if top_names:
                     evidence.append(f"Top recorded clients: {', '.join(top_names)}.")
-            calculations.append(
-                CalculationStep(
-                    name="Customer Repeat Purchase Ratio",
-                    formula=f"{rep_cust} repeat buyers / {tot_cust} total buyers",
-                    result=f"{rep_pct:.1f}%",
+            if rep_pct is not None:
+                calculations.append(
+                    CalculationStep(
+                        name="Customer Repeat Purchase Ratio",
+                        formula=f"{rep_cust} repeat buyers / {elig_buyers} eligible identified buyers",
+                        result=f"{rep_pct:.1f}%",
+                    )
                 )
-            )
 
         # Sales Trends Evidence
         if "get_sales_trends" in tool_results:
             st = tool_results["get_sales_trends"]
             if st.get("has_sales_data"):
                 trend = st.get("trend_direction", "stable")
-                avg_m = st.get("average_monthly_revenue", 0.0)
-                evidence.append(
-                    f"Transaction history spans {st.get('date_range_days')} days with average monthly turnover of ₹{avg_m:,.0f} (Trend: {trend})."
-                )
+                incl_d = st.get("inclusive_calendar_days") or ((st.get("date_range_days") or 0) + 1)
+                avg_m = st.get("average_monthly_revenue")
+                if avg_m is not None:
+                    evidence.append(
+                        f"Transaction history spans {incl_d} inclusive day(s) ({st.get('date_range_days')} elapsed) "
+                        f"with average monthly turnover of ₹{avg_m:,.0f} (Trend: {trend})."
+                    )
+                else:
+                    evidence.append(
+                        f"Partial transaction coverage spans {incl_d} inclusive day(s) ({st.get('date_range_days')} elapsed) "
+                        f"totalling ₹{st.get('total_revenue', 0.0):,.2f} — not reported as monthly/annual turnover."
+                    )
             else:
                 evidence.append(
                     st.get("observation") or "No sales transaction ledger uploaded. Minimum 6 periods required for trend analysis."
@@ -1481,7 +1534,7 @@ class OpenEndedBusinessIntelligenceEngine:
 
         elif intent == "proactive_growth_opportunities":
             opps_found = []
-            if (ctx.customers.repeat_rate_pct or 0.0) >= 30.0:
+            if ctx.customers.repeat_rate_pct is not None and ctx.customers.repeat_rate_pct >= 30.0:
                 opps_found.append(f"**Repeat Buyer Base**: {ctx.customers.repeat_rate_pct:.1f}% repeat purchase rate presents expansion opportunities.")
             if ctx.forecast.has_forecast_data and ctx.forecast.product_forecasts:
                 upward = [pf.product_name for pf in ctx.forecast.product_forecasts if "growth" in pf.demand_trend.lower() or "upward" in pf.demand_trend.lower()]
@@ -1519,7 +1572,7 @@ class OpenEndedBusinessIntelligenceEngine:
 
         elif intent == "proactive_improvements_check":
             improvements = []
-            if (ctx.customers.repeat_rate_pct or 0.0) >= 40.0:
+            if ctx.customers.repeat_rate_pct is not None and ctx.customers.repeat_rate_pct >= 40.0:
                 improvements.append(f"Strong customer loyalty with {ctx.customers.repeat_rate_pct:.1f}% repeat purchasing.")
             if (ctx.health.overall_score or 0) >= 70:
                 improvements.append(f"Solid composite business health score of {ctx.health.overall_score}/100 (Grade {ctx.health.grade}).")

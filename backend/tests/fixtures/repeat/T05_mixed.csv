@@ -1,0 +1,5 @@
+transaction_date,product_name,quantity,unit_price,total_amount,customer_name,customer_id,product_id,invoice_id
+2026-04-02,Bolt,1,100,100,Alpha Supplies,Buyer-A,P1,T05-I1
+2026-04-03,Nut,1,200,200,Alpha Supplies,Buyer-A,P2,T05-I2
+2026-04-04,Hinge,1,300,300,Beta Supplies,Buyer-B,P3,T05-I3
+2026-04-05,Handle,1,400,400,,,P4,T05-I4

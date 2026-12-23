@@ -8,10 +8,10 @@ from pathlib import Path
 BACKEND = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND))
 
-os.environ["APP_ENV"] = "test"
+os.environ.setdefault("APP_ENV", "test")
 os.environ["RATE_LIMIT_ENABLED"] = "false"
-os.environ["DATABASE_URL"] = "sqlite:///" + str(BACKEND / "atlas_ai.db").replace("\\", "/")
-os.environ["JWT_SECRET_KEY"] = "test-secret-32-bytes-long-key-12345"
+os.environ.setdefault("DATABASE_URL", "sqlite:///" + str(BACKEND / "atlas_ai.db").replace("\\", "/"))
+os.environ.setdefault("JWT_SECRET_KEY", "test-secret-32-bytes-long-key-12345")
 
 import pytest
 from fastapi.testclient import TestClient

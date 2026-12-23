@@ -254,16 +254,17 @@ def test_deterministic_kannada_fallback_currency_and_evidence():
 def test_formatter_runtime_edge_cases_and_kannada_grammar(repo_root: Path):
     """Verify formatters.ts executes with 100% precision for edge cases and Kannada grammar."""
     import subprocess
+    import shutil
 
     test_script = repo_root / "frontend" / "scripts" / "test_formatters.ts"
     assert test_script.exists(), f"Formatter test script missing at {test_script}"
 
     res = subprocess.run(
-        ["npx", "--yes", "tsx", str(test_script)],
-        cwd=repo_root,
+        [shutil.which("node") or "node", "--import", "tsx", str(test_script)],
+        cwd=repo_root / "frontend",
         capture_output=True,
         text=True,
-        shell=True,
+        shell=False,
     )
     assert res.returncode == 0, f"Formatter runtime check failed:\nSTDOUT: {res.stdout}\nSTDERR: {res.stderr}"
     assert "ALL_FORMATTER_RUNTIME_CHECKS_PASSED" in res.stdout

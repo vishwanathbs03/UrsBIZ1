@@ -274,6 +274,8 @@ class MultiSignalEngine:
             return None
 
         repeat_rate = ctx.customers.repeat_rate_pct
+        if repeat_rate is None:
+            return None
         declining_count = len(ctx.customers.declining_customers)
 
         if repeat_rate < 30.0 or declining_count >= 2:

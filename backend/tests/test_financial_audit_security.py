@@ -57,42 +57,25 @@ from app.services.audit_worker_service import (
 )
 from app.utils.security import create_access_token
 
-ADMIN_DB_URI = os.getenv(
-    "TEST_ADMIN_DB_URL",
-    "postgresql://postgres:root@localhost:5432/ursbiz_staging_disposable",
-)
-APP_DB_URI = os.getenv(
-    "TEST_APP_DB_URL",
-    "postgresql://ursbiz_app:app_pass@localhost:5432/ursbiz_staging_disposable",
-)
-KMS_DB_URI = os.getenv(
-    "TEST_KMS_DB_URL",
-    "postgresql://ursbiz_kms_worker:kms_worker_pass@localhost:5432/ursbiz_staging_disposable",
-)
+from app.utils.database import EXPECTED_HEAD_REVISION
+from wave11_test_support import preserve_revision, require_revision
+from wave11_test_support import audit_urls, isolate_job, completed
 
 
-def _is_postgres_available() -> bool:
-    """Checks if the PostgreSQL test database is reachable."""
-    try:
-        engine = create_engine(ADMIN_DB_URI, connect_args={"connect_timeout": 2})
-        with engine.connect() as conn:
-            conn.execute(text("SELECT 1"))
-        return True
-    except Exception:
-        return False
-
-
+ADMIN_DB_URI, APP_DB_URI, KMS_DB_URI = audit_urls(os.environ)
 pytestmark = pytest.mark.skipif(
-    not _is_postgres_available(),
-    reason="PostgreSQL staging test database is unavailable (requires localhost:5432/ursbiz_staging_disposable)",
+    not ADMIN_DB_URI, reason="Explicit disposable audit database URLs absent. No database contacted."
 )
 
 
 @pytest.fixture(scope="module")
 def admin_engine():
     engine = create_engine(ADMIN_DB_URI)
-    yield engine
-    engine.dispose()
+    try:
+        with preserve_revision(engine, EXPECTED_HEAD_REVISION):
+            yield engine
+    finally:
+        engine.dispose()
 
 
 @pytest.fixture(scope="module")
@@ -618,7 +601,7 @@ def test_concurrent_competing_reversal_race_condition_protection(kms_engine, adm
         sig = AuditSigningService.sign_payload(fix["priv_hex"], payload)
 
         # Synchronize all threads right before executing to guarantee maximum race collision
-        barrier.wait()
+        barrier.wait(timeout=15)
 
         with kms_engine.connect() as conn:
             try:
@@ -641,19 +624,29 @@ def test_concurrent_competing_reversal_race_condition_protection(kms_engine, adm
                         },
                     )
                     rev_id = res.scalar_one()
-                    with results_lock:
-                        results.append(rev_id)
+                # Count successes only after the whole transaction has committed.
+                with results_lock:
+                    results.append(rev_id)
             except Exception as e:
                 with results_lock:
-                    errors.append(str(e))
+                    code = getattr(getattr(e, "orig", e), "pgcode", None)
+                    if code == "42883":
+                        errors.append("Missing public.record_ar_allocation_reversal")
+                    elif "Excess Reversal" in str(e):
+                        errors.append("Excess Reversal")
+                    else:
+                        errors.append(type(e).__name__)
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=num_threads) as executor:
         futures = [executor.submit(worker_reversal) for _ in range(num_threads)]
-        concurrent.futures.wait(futures)
+        for future in futures:
+            future.result()  # also propagate failures that happen before the SQL call
 
     # Assert that row locking serialized the transactions:
     # Exactly 1 thread succeeded, exactly 4 threads failed with Excess Reversal
-    assert len(results) == 1, f"Expected exactly 1 successful reversal, got {len(results)} successes (race condition occurred!)"
+    assert len(results) == 1, (
+        f"Expected one committed reversal from five attempts, got {len(results)}. Categories {errors}"
+    )
     assert len(errors) == num_threads - 1, f"Expected {num_threads - 1} rejections, got {len(errors)}"
     for err in errors:
         assert "Excess Reversal" in err, f"Expected 'Excess Reversal' in error, got: {err}"
@@ -1038,38 +1031,171 @@ def test_integer_paise_and_currency_validation():
 # 18. Rollback Behavior and Transaction Atomicity
 # ==============================================================================
 
+def _capture_financial_audit_snapshot(admin_engine, biz_id: int, ar_alloc_id: int, ap_alloc_id: int, nonce: str) -> dict:
+    """Capture exact pre/post state across all reversal, chain, nonce, and subledger tables."""
+    with admin_engine.connect() as conn:
+        return {
+            "ar_reversals_count": conn.execute(
+                text("SELECT COUNT(*) FROM public.ar_allocation_reversals WHERE business_id = :b"),
+                {"b": biz_id},
+            ).scalar_one(),
+            "ap_reversals_count": conn.execute(
+                text("SELECT COUNT(*) FROM public.vendor_allocation_reversals WHERE business_id = :b"),
+                {"b": biz_id},
+            ).scalar_one(),
+            "nonce_count": conn.execute(
+                text("SELECT COUNT(*) FROM public.audit_reversal_nonces WHERE nonce = :n"),
+                {"n": nonce},
+            ).scalar_one(),
+            "business_nonces_count": conn.execute(
+                text("SELECT COUNT(*) FROM public.audit_reversal_nonces WHERE business_id = :b"),
+                {"b": biz_id},
+            ).scalar_one(),
+            "chain": conn.execute(
+                text("SELECT chain_head_digest, reversal_count FROM public.business_audit_chains WHERE business_id = :b"),
+                {"b": biz_id},
+            ).fetchone(),
+            "ar_alloc": conn.execute(
+                text("SELECT allocated_amount, status FROM public.ar_payment_allocations WHERE id = :a"),
+                {"a": ar_alloc_id},
+            ).fetchone(),
+            "ar_invoices": conn.execute(
+                text("SELECT id, outstanding_balance, status FROM public.ar_invoices WHERE business_id = :b ORDER BY id"),
+                {"b": biz_id},
+            ).fetchall(),
+            "customer_payments": conn.execute(
+                text("SELECT id, unallocated_balance, status FROM public.customer_payments WHERE business_id = :b ORDER BY id"),
+                {"b": biz_id},
+            ).fetchall(),
+            "ap_alloc": conn.execute(
+                text("SELECT allocated_amount, status FROM public.vendor_payment_allocations WHERE id = :a"),
+                {"a": ap_alloc_id},
+            ).fetchone(),
+            "vendor_bills": conn.execute(
+                text("SELECT id, outstanding_balance, status FROM public.vendor_bills WHERE business_id = :b ORDER BY id"),
+                {"b": biz_id},
+            ).fetchall(),
+            "vendor_payments": conn.execute(
+                text("SELECT id, unallocated_balance, status FROM public.vendor_payments WHERE business_id = :b ORDER BY id"),
+                {"b": biz_id},
+            ).fetchall(),
+        }
+
+
 def test_rollback_atomicity_after_partial_failure(kms_engine, admin_engine, financial_fixture):
-    """Req 18: Asserts that an aborted transaction rolls back all changes without orphan rows."""
+    """Req 18: Proves Step 1 succeeds with a real Ed25519 signature and provisional DB writes
+    before forcing DivisionByZero (SQLSTATE 22012); then verifies full rollback on a separate
+    connection against the pre-test snapshot. Zero catch-all exception swallowing."""
+    import psycopg2.errors
+    from sqlalchemy.exc import DBAPIError
+
     fix = financial_fixture
     nonce = uuid.uuid4().hex
+    now_utc = datetime.now(timezone.utc).replace(microsecond=0)
+    ts_iso = now_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+    reason = "atomic rollback test"
 
+    payload = AuditSigningService.build_canonical_payload(
+        business_id=fix["biz_a_id"],
+        actor_user_id=fix["admin_id"],
+        allocation_type="AR",
+        allocation_id=fix["ar_alloc_id"],
+        amount_paise=10000,
+        currency="INR",
+        nonce=nonce,
+        key_id=fix["key_id"],
+        algorithm="ED25519",
+        reason=reason,
+        timestamp_iso=ts_iso,
+    )
+    sig_hex = AuditSigningService.sign_payload(fix["priv_hex"], payload)
+    assert AuditSigningService.verify_signature(fix["pub_hex"], sig_hex, payload) is True
+
+    # Snapshot ALL affected state on a separate connection BEFORE opening the test transaction.
+    pre_snapshot = _capture_financial_audit_snapshot(
+        admin_engine, fix["biz_a_id"], fix["ar_alloc_id"], fix["ap_alloc_id"], nonce,
+    )
+    pre_chain_count = int(pre_snapshot["chain"][1]) if pre_snapshot["chain"] is not None else 0
+    pre_chain_head = pre_snapshot["chain"][0] if pre_snapshot["chain"] is not None else None
+
+    provisional_rev_id = None
+    step1_verified = False
+
+    # Deliberately NO catch-all: missing procedure, permission error, invalid fixture, or any
+    # pre-Step-2 failure propagates untouched instead of passing vacuously.
+    div_exc = None
     with kms_engine.connect() as conn:
         try:
             with conn.begin():
-                # Step 1: Valid initial execution
-                conn.execute(
+                # Step 1: Valid authorised synthetic AR reversal with real Ed25519 signature.
+                provisional_rev_id = conn.execute(
                     text("""
                         SELECT public.record_ar_allocation_reversal(
-                            :b, :a, 100.00, 10000, 'INR', 'atomic test', :u,
-                            :nonce, :k, 'ED25519',
-                            '00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000',
-                            NOW()
+                            :b, :a, 100.00, 10000, 'INR', :reason, :u,
+                            :nonce, :k, 'ED25519', :sig, :ts
                         )
                     """),
-                    {"b": fix["biz_a_id"], "a": fix["ar_alloc_id"], "u": fix["admin_id"], "nonce": nonce, "k": fix["key_id"]},
-                )
-                # Step 2: Force failure in the same transaction
-                conn.execute(text("SELECT 1 / 0;"))
-        except Exception:
-            pass
+                    {
+                        "b": fix["biz_a_id"],
+                        "a": fix["ar_alloc_id"],
+                        "reason": reason,
+                        "u": fix["admin_id"],
+                        "nonce": nonce,
+                        "k": fix["key_id"],
+                        "sig": sig_hex,
+                        "ts": now_utc,
+                    },
+                ).scalar_one()
+                assert provisional_rev_id is not None and provisional_rev_id > 0
 
-    # Verify that nonce was NOT recorded in database due to rollback
-    with admin_engine.connect() as conn:
-        nonce_exists = conn.execute(
-            text("SELECT COUNT(*) FROM public.audit_reversal_nonces WHERE nonce = :n"),
-            {"n": nonce},
-        ).scalar_one()
-        assert nonce_exists == 0, "Rolled-back transaction must not leave recorded nonces"
+                # Assert provisional change is actually visible INSIDE the open transaction.
+                in_tx_rev = conn.execute(
+                    text("""
+                        SELECT business_id, original_allocation_id, amount_paise, actor_user_id, reason, signature_hex
+                        FROM public.ar_allocation_reversals
+                        WHERE id = :rid
+                    """),
+                    {"rid": provisional_rev_id},
+                ).fetchone()
+                assert in_tx_rev is not None, "Expected provisional AR reversal row inside open transaction"
+                assert in_tx_rev[0] == fix["biz_a_id"]
+                assert in_tx_rev[1] == fix["ar_alloc_id"]
+                assert in_tx_rev[2] == 10000
+                assert in_tx_rev[3] == fix["admin_id"]
+                assert in_tx_rev[4] == reason
+                assert in_tx_rev[5] == sig_hex
+
+                in_tx_chain = conn.execute(
+                    text("SELECT chain_head_digest, reversal_count FROM public.business_audit_chains WHERE business_id = :b"),
+                    {"b": fix["biz_a_id"]},
+                ).fetchone()
+                assert in_tx_chain is not None, "Expected provisional chain anchor inside open transaction"
+                assert int(in_tx_chain[1]) == pre_chain_count + 1
+                assert in_tx_chain[0] != pre_chain_head
+
+                step1_verified = True
+
+                # Step 2: Force the exact intended error ONLY after Step 1 succeeded and was verified.
+                conn.execute(text("SELECT 1 / 0;"))
+        except DBAPIError as exc:
+            if not step1_verified:
+                raise
+            div_exc = exc
+
+    assert step1_verified is True, "Transaction failed before reaching intentional DivisionByZero error"
+    assert div_exc is not None, "Expected DivisionByZero (22012) after Step 1 succeeded"
+    assert isinstance(div_exc.orig, psycopg2.errors.DivisionByZero), (
+        f"Expected DivisionByZero (22012), got {type(div_exc.orig).__name__}: {div_exc.orig}"
+    )
+    assert div_exc.orig.pgcode == "22012"
+
+    # Compare ALL affected state on a SEPARATE connection against the pre-test snapshot.
+    post_snapshot = _capture_financial_audit_snapshot(
+        admin_engine, fix["biz_a_id"], fix["ar_alloc_id"], fix["ap_alloc_id"], nonce,
+    )
+    assert post_snapshot == pre_snapshot, (
+        f"Rolled-back transaction mutated persisted state.\nPRE={pre_snapshot}\nPOST={post_snapshot}"
+    )
 
 
 # ==============================================================================
@@ -1921,18 +2047,18 @@ def test_audit_worker_job_queue_and_envelope_encryption(app_engine, kms_engine, 
         assert "permission denied for table audit_worker_jobs" in str(excinfo_app_upd.value).lower()
 
     # 4. Worker claims and processes job (SELECT ... FOR UPDATE SKIP LOCKED)
-    claim_result = AuditWorkerService.claim_and_process_job(
-        worker_engine=kms_engine,
-        worker_private_key_pem=worker_priv_pem,
-        idp_public_key_pem=idp.public_key_pem,
-        kms_provider=kms_provider,
-        lease_owner="worker-node-test-1",
-    )
+    with isolate_job(admin_engine, job_id):
+        claim_result = AuditWorkerService.claim_and_process_job(
+            worker_engine=kms_engine,
+            worker_private_key_pem=worker_priv_pem,
+            idp_public_key_pem=idp.public_key_pem,
+            kms_provider=kms_provider,
+            lease_owner="worker-node-test-1",
+        )
 
     assert claim_result is not None
     assert claim_result["job_id"] == job_id
-    assert claim_result["status"] == "COMPLETED"
-    reversal_id = claim_result["result"]["reversal_id"]
+    reversal_id = completed(claim_result, job_id, "AR")
     assert reversal_id is not None and reversal_id > 0
 
     # 5. Verify database records completion
@@ -2297,9 +2423,7 @@ def test_migration_0001_downgrade_refusal_when_signature_algorithm_populated(adm
     with admin_engine.connect() as conn:
         trans = conn.begin()
         try:
-            # Stamp alembic_version to ensure baseline check
-            conn.execute(text("UPDATE alembic_version SET version_num = '20261116_0003'"))
-            rev_before = conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
+            rev_before = require_revision(conn, EXPECTED_HEAD_REVISION)
 
             # Clear other tables within this rollback transaction to isolate ar_allocation_reversals
             conn.execute(text("DELETE FROM public.vendor_allocation_reversals"))
@@ -2382,8 +2506,7 @@ def test_migration_0001_downgrade_refusal_when_signature_algorithm_populated(adm
             assert has_table is True
 
             # 5. Confirm Alembic revision remains unchanged
-            rev_after = conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
-            assert rev_after == rev_before == "20261116_0003"
+            require_revision(conn, rev_before)
         finally:
             trans.rollback()
 
@@ -2400,8 +2523,7 @@ def test_migration_0001_downgrade_refusal_when_currency_populated(admin_engine, 
     with admin_engine.connect() as conn:
         trans = conn.begin()
         try:
-            conn.execute(text("UPDATE alembic_version SET version_num = '20261116_0003'"))
-            rev_before = conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
+            rev_before = require_revision(conn, EXPECTED_HEAD_REVISION)
 
             # Clear other tables within this rollback transaction to isolate ar_allocation_reversals
             conn.execute(text("DELETE FROM public.vendor_allocation_reversals"))
@@ -2484,8 +2606,7 @@ def test_migration_0001_downgrade_refusal_when_currency_populated(admin_engine, 
             assert has_table is True
 
             # 5. Confirm Alembic revision remains unchanged
-            rev_after = conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
-            assert rev_after == rev_before == "20261116_0003"
+            require_revision(conn, rev_before)
         finally:
             trans.rollback()
 
@@ -2546,12 +2667,9 @@ def test_migration_atomicity_and_revision_integrity(admin_engine, financial_fixt
     fix = financial_fixture
     job_id = f"job_atom_test_{uuid.uuid4().hex[:8]}"
 
-    # Stamp alembic_version to 20261116_0003 for this test
+    # Read the real starting revision. The refusal must preserve it.
     with admin_engine.connect() as conn:
-        with conn.begin():
-            conn.execute(text("UPDATE alembic_version SET version_num = '20261116_0003'"))
-        rev_before = conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
-        assert rev_before == "20261116_0003"
+        rev_before = require_revision(conn, EXPECTED_HEAD_REVISION)
 
     with admin_engine.connect() as conn:
         with conn.begin():
@@ -2587,8 +2705,7 @@ def test_migration_atomicity_and_revision_integrity(admin_engine, financial_fixt
 
         # Verify alembic_version was not modified
         with admin_engine.connect() as conn:
-            rev_after = conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
-            assert rev_after == rev_before == "20261116_0003", "alembic_version must remain unchanged on refused downgrade"
+            require_revision(conn, rev_before)
 
             # Verify foreign keys and constraints on audit_worker_jobs still exist
             fk_count = conn.execute(text(

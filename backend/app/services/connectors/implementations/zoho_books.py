@@ -66,9 +66,9 @@ class ZohoBooksConnector(BaseDataConnector):
     @property
     def known_limitations(self) -> list[str]:
         return [
-            "Requires active Zoho Books Organization ID and OAuth 2.0 access credentials.",
-            "Subject to Zoho API rate limits (100 requests / minute).",
-            "Multi-line item invoices are aggregated into primary revenue entries.",
+            "LIVE ACCESS DISABLED (Stub Adapter): No live Zoho Books OAuth API calls run in this build.",
+            "Configuration syntax and map_record() fixture parsing are verified offline; live sync requires enabling the OAuth bridge.",
+            "fetch_records returns an empty result while live external access is disabled.",
         ]
 
     def get_config_fields(self) -> list[ConfigFieldDefinition]:
@@ -137,7 +137,10 @@ class ZohoBooksConnector(BaseDataConnector):
         token = str(credentials.get("auth_token", "")).strip()
         if token.startswith("invalid"):
             return False, "Authentication failure: Upstream Zoho OAuth token is invalid or expired (HTTP 401)."
-        return True, None
+        return (
+            False,
+            "Unsupported in current build: live Zoho Books API sync is disabled (configuration validated only; no live reachability check performed).",
+        )
 
     def fetch_records(
         self,

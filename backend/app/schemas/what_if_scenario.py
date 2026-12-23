@@ -98,9 +98,11 @@ class AssumptionItem(BaseModel):
     unit: str
     source: Literal[
         "Observed Fact",
+        "Business Profile Declared",
         "Industry Benchmark",
         "User Override",
         "Planning Assumption (Editable)",
+        "Planning Assumption (Hypothetical)",
     ]
     note: str
 

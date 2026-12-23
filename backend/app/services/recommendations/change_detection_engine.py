@@ -498,9 +498,9 @@ class ChangeDetectionEngine:
                             }
                         )
 
-        # Repeat Purchase Behavior
-        repeat_rate = ctx.customers.repeat_rate_pct or 0.0
-        if repeat_rate >= 50.0:
+        # Repeat Purchase Behavior (skip when repeat rate is unavailable / null)
+        repeat_rate = ctx.customers.repeat_rate_pct
+        if repeat_rate is not None and repeat_rate >= 50.0:
             events.append(
                 {
                     "event_type": MonitoringEventType.REPEAT_PURCHASE_IMPROVED.value,

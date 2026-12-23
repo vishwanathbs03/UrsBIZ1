@@ -173,18 +173,37 @@ def _sanitize_pdf_text(text: str) -> str:
                 clean.append(ch)
             else:
                 clean.append(f"\\u{ord(ch):04x}")
-        return "".join(clean)
-    return str(text)
+        text = "".join(clean)
+    from xml.sax.saxutils import escape
+    return escape(str(text))
+
+
+class _ReportParagraph(Paragraph):
+    """Pair shaped Indic glyphs with logical Unicode for accessible PDF readers."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        plain = self.getPlainText()
+        self._replacement = (("FEFF" + plain.encode("utf-16-be").hex())
+                             if any("\u0c80" <= ch <= "\u0cff" for ch in plain) else None)
+
+    def draw(self):
+        if not self._replacement:
+            return super().draw()
+        self.canv.addLiteral(f"/Span << /ActualText <{self._replacement}> >> BDC")
+        try:
+            return super().draw()
+        finally:
+            self.canv.addLiteral("EMC")
 
 
 class ReportExportService:
     """Core domain service for Reports and Evidence Export Centre (Phase 6.25)."""
 
     STANDARD_DISCLAIMER = (
-        "UrsBiz deterministic business intelligence calculation. "
-        "Generated based on authoritative ingested records and validated MSME operational heuristics. "
-        "Evidence and metrics are strictly reproducible and tenant-isolated. "
-        "Intended for decision support, banking, and accounting review."
+        "UrsBiz deterministic report compiled from user-supplied profile and uploaded records "
+        "using rule-based calculations. Figures are not audited financial statements, banking "
+        "certifications, or legal advice. Verify totals against source documents before relying on them."
     )
 
     CATALOG: list[ReportCatalogItem] = [
@@ -268,6 +287,21 @@ class ReportExportService:
             supported_formats=["PDF", "CSV", "XLSX"],
             required_data_sources=["What-If Scenarios"],
             parameters_schema={"scenario_id": "Optional specific scenario comparison"},
+        ),
+        ReportCatalogItem(
+            report_type=ReportType.WEEKLY_CASH_HANDOVER.value,
+            category="Financial & Cash Review",
+            title="Weekly Cash Handover Comparison (R36)",
+            description="Compares two compatible dated cash snapshots (or shows an honest single-period view with no invented comparison): changed obligations, partial receipts, newly overdue invoices, resolved holds, earliest shortfall, sources, and exclusions.",
+            supported_formats=["PDF", "CSV", "XLSX"],
+            required_data_sources=["Weekly Cash Review", "AR Invoices", "Cash Import Batches"],
+            parameters_schema={
+                "start_date": "YYYY-MM-DD",
+                "end_date": "YYYY-MM-DD",
+                "kind": "Optional batch kind (OBLIGATIONS, OPEN_BILLS, OPENING_CASH, CLEARED_ALLOCATIONS, PROMISES)",
+                "prior_batch_id": "Optional prior confirmed batch ID",
+                "latest_batch_id": "Optional latest confirmed batch ID",
+            },
         ),
     ]
 
@@ -434,17 +468,44 @@ class ReportExportService:
                 f"₹{(sum(amounts) / len(amounts)):,.2f}",
             ])
 
+        observed_start = min(daily_rev.keys()) if daily_rev else None
+        observed_end = max(daily_rev.keys()) if daily_rev else None
+        observed_span_days = (
+            (datetime.strptime(observed_end, "%Y-%m-%d") - datetime.strptime(observed_start, "%Y-%m-%d")).days + 1
+            if observed_start and observed_end
+            else 0
+        )
+        is_partial_coverage = bool(observed_span_days > 0 and observed_span_days < 330)
+        coverage_label = (
+            f"{observed_start} to {observed_end} ({observed_span_days}d coverage)"
+            if observed_start and observed_end
+            else f"{start_date.isoformat()} to {end_date.isoformat()}"
+        )
+
         findings = [
-            f"Total Gross Revenue: INR {total_rev:,.2f} across {txn_count} transactions.",
-            f"Average Order Value (AOV): INR {aov:,.2f}.",
+            f"Total Observed Revenue: INR {total_rev:,.2f} across {txn_count} transactions ({coverage_label}).",
+            f"Average Transaction/Order Value (AOV): INR {aov:,.2f}.",
             f"Active trading days recorded: {len(daily_rev)} distinct calendar days.",
         ]
+        if is_partial_coverage:
+            findings.append(
+                f"Partial Period Coverage: Records cover only {observed_span_days} day(s) inside requested window; "
+                "partial observed sales are NOT treated as annual turnover."
+            )
 
         summary = {
             "total_revenue": total_rev,
+            "observed_revenue_inr": round(total_rev, 2),
             "transaction_count": txn_count,
             "aov": round(aov, 2),
             "trading_days": len(daily_rev),
+            "period_start": observed_start,
+            "period_end": observed_end,
+            "data_coverage_days": observed_span_days,
+            "coverage_classification": "partial_period" if is_partial_coverage else ("full_year" if observed_span_days >= 330 else "no_sales"),
+            "observation_period": coverage_label,
+            "declared_annual_revenue_inr": business.annual_revenue,
+            "data_source": "Observed Sales Ledger",
         }
 
         tables = [
@@ -452,17 +513,17 @@ class ReportExportService:
                 title="Daily Revenue Breakdown",
                 headers=["Date", "Revenue", "Order Count", "Daily AOV"],
                 rows=table_rows[:31],  # Max 31 rows preview
-                notes=f"Displaying {min(len(table_rows), 31)} of {len(table_rows)} trading days.",
+                notes=f"Displaying {min(len(table_rows), 31)} of {len(table_rows)} trading days ({coverage_label}).",
             )
         ]
 
         provenance = ReportProvenance(
-            metric_name="Gross Sales Revenue & AOV",
+            metric_name="Observed Sales Revenue & AOV",
             calculation_method="SUM(total_amount), COUNT(id), AVG(total_amount) grouped by calendar date",
             evidence_source=f"Authoritative Sales Ledger ({len(uploads)} confirmed uploads, {txn_count} transactions)",
             event_nature=EvidenceNature.CONFIRMED_EVENT.value,
-            observation_window=f"{start_date.isoformat()} to {end_date.isoformat()}",
-            assumptions=["Transactions represent verified completed sales."],
+            observation_window=f"Requested {start_date.isoformat()} to {end_date.isoformat()} | Observed {coverage_label}",
+            assumptions=["Transactions represent verified completed sales; observed period is distinct from annual turnover."],
             limitations=["Duplicate records excluded from calculations."],
             disclaimer=self.STANDARD_DISCLAIMER,
         )
@@ -473,93 +534,148 @@ class ReportExportService:
     def _collect_customer_performance_data(
         self, business: Business, start_date: date, end_date: date
     ) -> tuple[list[str], dict[str, Any], list[ReportTableData], ReportProvenance, str]:
-        """Aggregate Customer Concentration & Performance data."""
-        s_dt = datetime.combine(start_date, datetime.min.time())
-        e_dt = datetime.combine(end_date, datetime.max.time())
+        """Aggregate Customer Concentration & Performance data via SalesRepository (R16 consistent)."""
+        from app.repositories.sales_repository import SalesRepository
 
-        txns = (
-            self.db.query(SalesTransaction)
-            .filter(
-                SalesTransaction.business_id == business.id,
-                SalesTransaction.transaction_date >= s_dt,
-                SalesTransaction.transaction_date <= e_dt,
-                SalesTransaction.is_duplicate.is_(False),
-            )
-            .all()
+        sales_repo = SalesRepository(self.db)
+        ins = sales_repo.get_customer_insights(
+            business.id, start_date=start_date, end_date=end_date
         )
 
-        if not txns:
+        total_lines = int(ins.get("total_line_items") or 0)
+        if total_lines == 0:
             return (
-                ["No customer transaction records available for this observation window."],
-                {"top1_concentration_pct": 0.0, "total_customers": 0, "repeat_customer_rate": 0.0},
-                [ReportTableData(title="Customer Performance", headers=["Customer", "Revenue", "Share"], rows=[])],
+                [
+                    "No customer transaction records available for this observation window.",
+                    "Repeat Customer Rate: Unavailable (no sales data).",
+                ],
+                {
+                    "total_revenue_inr": 0.0,
+                    "top1_concentration_pct": None,
+                    "top3_concentration_pct": None,
+                    "total_customers": 0,
+                    "eligible_buyers": 0,
+                    "repeat_customers": 0,
+                    "repeat_customer_rate": None,
+                    "repeat_rate_pct": None,
+                    "repeat_rate_unavailable_reason": ins.get("repeat_rate_unavailable_reason") or "no_sales_data",
+                    "distinct_invoices": 0,
+                    "anonymous_walkin_transactions": 0,
+                    "anonymous_walkin_revenue": 0.0,
+                },
+                [
+                    ReportTableData(
+                        title="Customer Performance",
+                        headers=["Customer", "Customer ID", "Total Spend (INR)", "Distinct Invoices", "Revenue Share"],
+                        rows=[],
+                    )
+                ],
                 ReportProvenance(
-                    calculation_method="Customer concentration and repeat rate math",
+                    calculation_method="Distinct-invoice repeat rate over eligible identified buyers (stable customer_id preferred)",
                     evidence_source="Authoritative Sales Ledger (0 records)",
                     event_nature=EvidenceNature.WARNING.value,
+                    observation_window=f"{start_date.isoformat()} to {end_date.isoformat()}",
                     disclaimer=self.STANDARD_DISCLAIMER,
                 ),
                 ReportCoverageStatus.MISSING_DATA.value,
             )
 
-        cust_rev: dict[str, float] = {}
-        cust_orders: dict[str, int] = {}
-        for t in txns:
-            c = t.customer_name or "Walk-in Customer"
-            cust_rev[c] = cust_rev.get(c, 0.0) + t.total_amount
-            cust_orders[c] = cust_orders.get(c, 0) + 1
+        total_rev = float(ins.get("total_revenue") or 0.0)
+        eligible_buyers = int(ins.get("eligible_buyers") or 0)
+        repeat_count = int(ins.get("repeat_customers") or 0)
+        repeat_rate = ins.get("repeat_rate_pct")
+        repeat_reason = ins.get("repeat_rate_unavailable_reason")
+        anon_txns = int(ins.get("anonymous_walkin_transactions") or 0)
+        anon_rev = float(ins.get("anonymous_walkin_revenue") or 0.0)
+        distinct_invoices = int(ins.get("distinct_invoices") or 0)
+        order_warning = ins.get("order_identity_warning")
 
-        total_rev = sum(cust_rev.values())
-        sorted_cust = sorted(cust_rev.items(), key=lambda x: x[1], reverse=True)
-        top1_rev = sorted_cust[0][1] if sorted_cust else 0.0
-        top3_rev = sum(v for _, v in sorted_cust[:3])
-        top1_share = (top1_rev / total_rev * 100.0) if total_rev > 0 else 0.0
-        top3_share = (top3_rev / total_rev * 100.0) if total_rev > 0 else 0.0
+        top_custs = list(ins.get("top_customers_by_revenue") or [])
+        top1_rev = float(top_custs[0]["total_revenue"]) if top_custs else 0.0
+        top3_rev = sum(float(c["total_revenue"]) for c in top_custs[:3])
+        top1_share = round(top1_rev / total_rev * 100.0, 1) if (top_custs and total_rev > 0) else None
+        top3_share = round(top3_rev / total_rev * 100.0, 1) if (top_custs and total_rev > 0) else None
+        top1_name = top_custs[0]["customer_name"] if top_custs else None
 
-        repeat_count = sum(1 for c, o in cust_orders.items() if o > 1)
-        repeat_rate = (repeat_count / len(cust_orders) * 100.0) if cust_orders else 0.0
+        repeat_label = (
+            f"{repeat_rate:.1f}% ({repeat_count} of {eligible_buyers} eligible identified buyers)"
+            if repeat_rate is not None
+            else f"Unavailable ({(repeat_reason or 'no_eligible_identified_buyers').replace('_', ' ')}; 0 eligible identified buyers)"
+        )
 
         findings = [
-            f"Identified {len(cust_orders)} distinct purchasing customers.",
-            f"Top Customer: '{sorted_cust[0][0]}' represents {top1_share:.1f}% of total period revenue.",
-            f"Top 3 Customers contribute {top3_share:.1f}% of total sales.",
-            f"Repeat Customer Rate is {repeat_rate:.1f}% ({repeat_count} multi-purchase customers).",
+            f"Total observed revenue (including walk-ins): ₹{total_rev:,.2f} across {distinct_invoices} distinct invoice(s) and {total_lines} line item(s).",
+            f"Identified buyers: {ins['total_customers']} total, {eligible_buyers} eligible (invoice-backed).",
+            f"Repeat Customer Rate: {repeat_label}.",
         ]
+        if top1_name is not None and top1_share is not None:
+            findings.append(f"Top Customer: '{top1_name}' represents {top1_share:.1f}% of total period revenue.")
+        if top3_share is not None and len(top_custs) >= 2:
+            findings.append(f"Top {min(3, len(top_custs))} Customers contribute {top3_share:.1f}% of total sales.")
+        if anon_txns > 0:
+            findings.append(
+                f"Unidentified walk-in sales excluded from repeat rate (kept in revenue): {anon_txns} row(s), ₹{anon_rev:,.2f}."
+            )
+        if order_warning:
+            findings.append(order_warning)
 
         summary = {
-            "total_customers": len(cust_orders),
-            "top1_concentration_pct": round(top1_share, 1),
-            "top3_concentration_pct": round(top3_share, 1),
-            "repeat_customer_rate": round(repeat_rate, 1),
-            "top_customer_name": sorted_cust[0][0],
+            "total_revenue_inr": round(total_rev, 2),
+            "total_customers": int(ins["total_customers"]),
+            "eligible_buyers": eligible_buyers,
+            "repeat_customers": repeat_count,
+            "top1_concentration_pct": top1_share,
+            "top3_concentration_pct": top3_share,
+            "repeat_customer_rate": round(float(repeat_rate), 1) if repeat_rate is not None else None,
+            "repeat_rate_pct": round(float(repeat_rate), 1) if repeat_rate is not None else None,
+            "repeat_rate_unavailable_reason": repeat_reason,
+            "distinct_invoices": distinct_invoices,
+            "total_line_items": total_lines,
+            "anonymous_walkin_transactions": anon_txns,
+            "anonymous_walkin_revenue": round(anon_rev, 2),
+            "order_basis": ins.get("order_basis"),
+            "order_identity_warning": order_warning,
+            "top_customer_name": top1_name,
         }
 
         table_rows = []
-        for c_name, c_amt in sorted_cust[:15]:
+        for c in top_custs[:15]:
+            c_amt = float(c["total_revenue"])
             c_share = (c_amt / total_rev * 100.0) if total_rev > 0 else 0.0
             table_rows.append([
-                c_name,
+                c["customer_name"],
+                c.get("customer_id") or "—",
                 f"₹{c_amt:,.2f}",
-                cust_orders[c_name],
+                c.get("distinct_invoices", 0),
                 f"{c_share:.1f}%",
             ])
 
+        limitations = [
+            "Unidentified walk-in rows are kept in total revenue and never turned into synthetic customer accounts or repeat-rate denominators."
+        ]
+        if order_warning:
+            limitations.append(order_warning)
+
         tables = [
             ReportTableData(
-                title="Top Customers by Revenue Contribution",
-                headers=["Customer Name", "Total Spend (INR)", "Orders", "Revenue Share"],
+                title="Top Identified Customers by Revenue Contribution",
+                headers=["Customer Name", "Customer ID", "Total Spend (INR)", "Distinct Invoices", "Revenue Share"],
                 rows=table_rows,
+                notes=(
+                    f"Repeat Rate: {repeat_label}. "
+                    + (f"Unidentified walk-ins excluded from denominator: {anon_txns} row(s), ₹{anon_rev:,.2f}." if anon_txns else "")
+                ).strip(),
             )
         ]
 
         provenance = ReportProvenance(
             metric_name="Customer Concentration & Retention",
-            calculation_method="SUM(total_amount) by customer_name / TOTAL(revenue) * 100",
-            evidence_source=f"Authoritative Sales Transactions ({len(txns)} records)",
+            calculation_method="Distinct invoices per buyer (stable customer_id preferred over name); repeat_rate_pct = repeat_buyers / eligible_buyers * 100 (null when eligible_buyers = 0)",
+            evidence_source=f"Authoritative Sales Transactions ({total_lines} non-duplicate rows)",
             event_nature=EvidenceNature.CONFIRMED_EVENT.value,
             observation_window=f"{start_date.isoformat()} to {end_date.isoformat()}",
-            assumptions=["Customer identity resolved from ledger customer_name."],
-            limitations=["Anonymous walk-in transactions aggregated under generic label."],
+            assumptions=["Customer identity groups by normalized customer_id when present, otherwise normalized customer_name."],
+            limitations=limitations,
             disclaimer=self.STANDARD_DISCLAIMER,
         )
 
@@ -978,10 +1094,249 @@ class ReportExportService:
 
         return findings, summary, tables, provenance, ReportCoverageStatus.AVAILABLE.value
 
+    def _collect_weekly_handover_data(
+        self,
+        business: Business,
+        start_date: date,
+        end_date: date,
+        *,
+        parameters: dict[str, Any] | None = None,
+        role_name: str = "MEMBER",
+    ) -> tuple[list[str], dict[str, Any], list[ReportTableData], ReportProvenance, str]:
+        """Aggregate R36 Weekly Cash Handover comparison from CashReviewService."""
+        from app.services.finance.weekly_cash_review import CashReviewService
+
+        params = parameters or {}
+        kind_raw = params.get("kind")
+        kind = str(kind_raw).strip().upper() if kind_raw else None
+        prior_bid = int(params["prior_batch_id"]) if params.get("prior_batch_id") is not None else None
+        latest_bid = int(params["latest_batch_id"]) if params.get("latest_batch_id") is not None else None
+
+        svc = CashReviewService(self.db)
+        data = svc.compute_handover_report(
+            business_id=business.id,
+            start_date=start_date,
+            end_date=end_date,
+            kind=kind,
+            prior_batch_id=prior_bid,
+            latest_batch_id=latest_bid,
+            horizon_days=7,
+        )
+        summary_box = data["reconciled_dashboard_summary"]
+        fg = data.get("latest_first_gap")
+        pfg = data.get("prior_first_gap")
+        has_comp = bool(data.get("has_comparison"))
+
+        def _inr(v: str | None) -> str:
+            if v is None or v == "":
+                return "Missing"
+            try:
+                f = float(v)
+                return f"{'-' if f < 0 else ''}₹{abs(f):,.2f}"
+            except ValueError:
+                return str(v)
+
+        findings = [
+            f"ಸಾಪ್ತಾಹಿಕ ನಗದು ಹಸ್ತಾಂತರ ವರದಿ — Business: {business.legal_name} (ID {business.id}) | Role Visibility: {role_name}.",
+            f"Mode: {'Two-Snapshot Comparison' if has_comp else 'Single-Period View (No Prior Comparison Invented)'}. {data['message']}",
+            f"Opening Cash ({summary_box.get('opening_as_of') or 'unconfirmed'}): {_inr(summary_box.get('opening'))} | Scope: {summary_box.get('scope')}.",
+            f"Latest recorded data. Last included receipt date: {summary_box.get('latest_receipt_date') or 'none after opening'}.",
+            (
+                f"Earliest Projected Shortfall: {_inr(fg['amount'])} on {fg['day']}."
+                if fg
+                else "Earliest Projected Shortfall: No gap within the 7-day horizon."
+            ),
+        ]
+        if pfg and fg:
+            findings.append(
+                f"Projected Gap Movement: {_inr(pfg['amount'])} on {pfg['day']} -> {_inr(fg['amount'])} on {fg['day']} (Delta: {_inr(data.get('gap_delta_inr'))})."
+            )
+        for ri in data.get("receipt_impact_comparison", []):
+            findings.append(
+                f"Invoice {ri['invoice_ref']} Open Balance: {_inr(ri['prior_open_inr'])} -> {_inr(ri['latest_open_inr'])} (Net applied to invoice: {_inr(ri['net_receipt_inr'])})."
+            )
+        findings.append(
+            f"Exclusions — Promises Excluded: {', '.join(summary_box.get('promises_excluded') or []) or 'None'}; "
+            f"Contact Holds (Do Not Contact): {', '.join(data.get('active_holds') or []) or 'None'}."
+        )
+        findings.append(
+            f"Sources: {', '.join(summary_box.get('source_refs') or []) or 'None'}."
+        )
+
+        # Tables covering every R36 required dimension
+        receipt_impact_rows = [
+            [
+                ri["invoice_ref"],
+                _inr(ri["prior_open_inr"]),
+                _inr(ri["latest_open_inr"]),
+                _inr(ri["net_receipt_inr"]),
+                f"{_inr(ri['prior_first_gap_inr'])} ({ri['prior_first_gap_day'] or '—'})",
+                f"{_inr(ri['latest_first_gap_inr'])} ({ri['latest_first_gap_day'] or '—'})",
+            ]
+            for ri in data.get("receipt_impact_comparison", [])
+        ]
+        obligations_rows = [
+            [
+                ch["ref"],
+                ch["change_type"],
+                _inr(ch["prior_inr"]) if ch["prior_inr"] is not None else "—",
+                _inr(ch["latest_inr"]) if ch["latest_inr"] is not None else "—",
+                _inr(ch["delta_inr"]),
+                f"Batch #{ch['prior_batch_id']} -> #{ch['latest_batch_id']}",
+            ]
+            for ch in data.get("changed_obligations", [])
+        ]
+        corrected_rows = [
+            [
+                ch["kind"],
+                ch["ref"],
+                ch["change_type"],
+                _inr(ch["prior_inr"]) if ch["prior_inr"] is not None else "—",
+                _inr(ch["latest_inr"]) if ch["latest_inr"] is not None else "—",
+                _inr(ch["delta_inr"]),
+            ]
+            for ch in data.get("changed_entries", [])
+        ]
+        receipt_rows = [
+            [
+                pr["invoice_ref"] or "—",
+                pr["event_type"],
+                pr["event_date"],
+                _inr(pr["amount_inr"]),
+                "Yes (excluded from new cash)" if pr["already_in_opening_balance"] else "No (post-cutoff)",
+                pr.get("reason") or "",
+            ]
+            for pr in data.get("partial_receipts_and_reversals", [])
+        ]
+        overdue_rows = [
+            [
+                ov["invoice_ref"],
+                ov["due_date"] or "—",
+                _inr(ov["outstanding_inr"]),
+                ov["review_state"],
+                "Newly overdue" if ov.get("newly_overdue") else "Existing overdue",
+            ]
+            for ov in data.get("overdue_balances", [])
+        ]
+        hold_rows = [
+            [
+                h["invoice_ref"],
+                h["review_state"],
+                "Active Hold (do not contact)",
+                h.get("reason") or "",
+            ]
+            for h in data.get("active_hold_details", [])
+        ] + [
+            [
+                rh["invoice_ref"],
+                rh["review_state"],
+                "Resolved / Settled",
+                rh.get("resolution_note") or "",
+            ]
+            for rh in data.get("resolved_holds", [])
+        ]
+        excl_rows = [
+            ["Promise (excluded from base cash)", p, "Never counted as cleared receipt"]
+            for p in (summary_box.get("promises_excluded") or [])
+        ] + [
+            ["Already in opening balance", f"{a['invoice_ref'] or a['event_id']} ({_inr(a['amount_inr'])})", a["exclusion_reason"]]
+            for a in data.get("already_in_opening_receipts", [])
+        ] + [
+            ["Active contact hold", h, "Do not send external reminders"]
+            for h in (data.get("active_holds") or [])
+        ]
+
+        tables = [
+            ReportTableData(
+                title="Receipt Impact & Projected Gap Reconciliation",
+                headers=["Invoice", "Prior Open", "Latest Open", "Net Applied", "Prior First Gap", "Latest First Gap"],
+                rows=receipt_impact_rows,
+                notes="Populated only when post-cutoff cleared receipt events exist. Zero invented prior values in single-period mode.",
+            ),
+            ReportTableData(
+                title="Changed Obligations (Compatible Snapshots)",
+                headers=["Obligation Ref", "Change", "Prior", "Latest", "Delta", "Snapshot Pair"],
+                rows=obligations_rows,
+                notes="Compares the two latest confirmed OBLIGATIONS batches (or explicit prior/latest batch IDs).",
+            ),
+            ReportTableData(
+                title="All Changed & Corrected Prior Entries",
+                headers=["Kind", "Ref", "Change", "Prior", "Latest", "Delta"],
+                rows=corrected_rows,
+            ),
+            ReportTableData(
+                title="Partial Receipts & Reversals",
+                headers=["Invoice", "Event", "Date", "Amount", "In Opening Balance?", "Reason"],
+                rows=receipt_rows,
+            ),
+            ReportTableData(
+                title="Overdue & Newly Overdue Invoices",
+                headers=["Invoice", "Due Date", "Outstanding", "Review State", "Classification"],
+                rows=overdue_rows,
+            ),
+            ReportTableData(
+                title="Active & Resolved Holds",
+                headers=["Invoice", "State", "Hold Status", "Note"],
+                rows=hold_rows,
+            ),
+            ReportTableData(
+                title="Sources & Exclusions (ಬಹಿಷ್ಕಾರಗಳು ಮತ್ತು ಮೂಲಗಳು)",
+                headers=["Category", "Reference", "Explanation"],
+                rows=excl_rows,
+                notes=f"Role Visibility: {role_name} | Sources: {', '.join(summary_box.get('source_refs') or []) or 'None'} | AI Used: False.",
+            ),
+        ]
+
+        summary = {
+            "comparison_mode": data["comparison_mode"],
+            "has_comparison": has_comp,
+            "role_visibility": role_name,
+            "opening_inr": summary_box.get("opening"),
+            "prior_first_gap_inr": pfg["amount"] if pfg else None,
+            "latest_first_gap_inr": fg["amount"] if fg else None,
+            "gap_delta_inr": data.get("gap_delta_inr"),
+            "changed_obligations_count": len(data.get("changed_obligations", [])),
+            "corrected_prior_entries_count": len(data.get("corrected_prior_entries", [])),
+            "newly_overdue_count": len(data.get("newly_overdue_invoices", [])),
+            "resolved_holds_count": len(data.get("resolved_holds", [])),
+            "active_holds_count": len(data.get("active_holds", [])),
+            "promises_excluded_count": len(summary_box.get("promises_excluded") or []),
+            "source_refs": ", ".join(summary_box.get("source_refs") or []) or "None",
+            "receipt_impact_rows_count": len(data.get("receipt_impact_comparison", [])),
+            "ai_used": False,
+        }
+
+        coverage = (
+            ReportCoverageStatus.MISSING_DATA.value
+            if summary_box.get("status") == "MISSING_OPENING_BALANCE"
+            else (ReportCoverageStatus.AVAILABLE.value if has_comp else ReportCoverageStatus.PARTIAL_DATA.value)
+        )
+        provenance = ReportProvenance(
+            metric_name="Weekly Cash Handover Comparison (R36)",
+            calculation_method="Deterministic integer-paise snapshot diff and daily schedule via CashReviewService.compute_handover_report",
+            evidence_source=f"Confirmed CashImportBatch snapshots, ARInvoice, CashObligation, ReceiptAllocationEvent ({', '.join(summary_box.get('source_refs') or []) or 'none'})",
+            event_nature=EvidenceNature.CONFIRMED_EVENT.value,
+            observation_window=f"{start_date.isoformat()} to {end_date.isoformat()}",
+            assumptions=["End-of-day basis only; listed obligations only; AI disabled (deterministic)."],
+            limitations=[
+                "Single-period view shows no prior comparison when fewer than two compatible snapshots or post-cutoff receipts exist.",
+                "External buyer messaging and live connectors are disabled in pilot mode.",
+            ],
+            disclaimer=self.STANDARD_DISCLAIMER,
+        )
+        return findings, summary, tables, provenance, coverage
+
     # --- Master Collector Dispatcher ---
 
     def collect_report_data(
-        self, business: Business, report_type: str, start_date: date, end_date: date
+        self,
+        business: Business,
+        report_type: str,
+        start_date: date,
+        end_date: date,
+        *,
+        parameters: dict[str, Any] | None = None,
+        role_name: str = "MEMBER",
     ) -> tuple[str, list[str], dict[str, Any], list[ReportTableData], ReportProvenance, str]:
         """Dispatch to appropriate collector and return standardized report elements."""
         cat_item = next((c for c in self.CATALOG if c.report_type == report_type), None)
@@ -1005,6 +1360,10 @@ class ReportExportService:
             findings, summary, tables, prov, cov = self._collect_data_quality_audit_data(business, start_date, end_date)
         elif report_type == ReportType.SCENARIO_COMPARISON.value:
             findings, summary, tables, prov, cov = self._collect_scenario_comparison_data(business, start_date, end_date)
+        elif report_type == ReportType.WEEKLY_CASH_HANDOVER.value:
+            findings, summary, tables, prov, cov = self._collect_weekly_handover_data(
+                business, start_date, end_date, parameters=parameters, role_name=role_name
+            )
         else:
             raise ValueError(f"Collector for report type '{report_type}' is not implemented.")
 
@@ -1012,14 +1371,20 @@ class ReportExportService:
 
     # --- Live Preview Generation ---
 
-    def preview_report(self, business: Business, req: ReportPreviewRequest) -> ReportPreviewResponse:
+    def preview_report(
+        self,
+        business: Business,
+        req: ReportPreviewRequest,
+        *,
+        role_name: str = "MEMBER",
+    ) -> ReportPreviewResponse:
         """Generate live structured preview for active business without writing to disk."""
         start_date, end_date, _ = self.validate_parameters(
             req.report_type, req.start_date, req.end_date, req.format
         )
 
         title, findings, summary, tables, provenance, coverage = self.collect_report_data(
-            business, req.report_type, start_date, end_date
+            business, req.report_type, start_date, end_date, parameters=req.parameters, role_name=role_name
         )
 
         custom_title = req.title.strip() if req.title and req.title.strip() else title
@@ -1100,6 +1465,7 @@ class ReportExportService:
             fontName=_UNICODE_FONT_NAME,
             spaceBefore=10,
             spaceAfter=6,
+            keepWithNext=True,
         )
         body_style = ParagraphStyle(
             "ReportBody",
@@ -1134,27 +1500,34 @@ class ReportExportService:
             fontName=_UNICODE_FONT_NAME,
         )
 
+        # Shape conjuncts in the PDF itself. Paragraph style defaults to off,
+        # even for a registered TrueType font with complete Kannada coverage.
+        for style in (title_style, subtitle_style, h2_style, body_style, th_style, tc_style, disc_style):
+            style.shaping = True
+
         story = []
 
         # 1. Header & Branding
-        story.append(Paragraph("URSBIZ BUSINESS INTELLIGENCE & EVIDENCE EXPORT", subtitle_style))
-        story.append(Paragraph(_sanitize_pdf_text(title), title_style))
+        story.append(_ReportParagraph("URSBIZ BUSINESS INTELLIGENCE & EVIDENCE EXPORT", subtitle_style))
+        story.append(_ReportParagraph(_sanitize_pdf_text(title), title_style))
         story.append(Spacer(1, 4))
+        role_vis = summary.get("role_visibility") if isinstance(summary, dict) else None
+        role_bit = f" | Role: {_sanitize_pdf_text(str(role_vis))}" if role_vis else ""
         header_meta = (
-            f"Business: <b>{_sanitize_pdf_text(business.legal_name)}</b> | "
+            f"Business: <b>{_sanitize_pdf_text(business.legal_name)}</b> (ID {business.id}) | "
             f"Industry: {_sanitize_pdf_text(business.industry or 'MSME')} | "
-            f"Period: {period_str} | ID: {report_id}"
+            f"Period: {_sanitize_pdf_text(period_str)}{role_bit} | ID: {_sanitize_pdf_text(report_id)}"
         )
-        story.append(Paragraph(header_meta, subtitle_style))
+        story.append(_ReportParagraph(header_meta, subtitle_style))
         story.append(Spacer(1, 6))
         story.append(HRFlowable(width="100%", thickness=1.5, color=colors.HexColor("#1E3A8A"), spaceAfter=10))
 
         # 2. Executive Key Findings Box
-        story.append(Paragraph("Key Findings & Executive Evidence", h2_style))
+        story.append(_ReportParagraph("Key Findings & Executive Evidence", h2_style))
         finding_paragraphs = [
-            Paragraph(f"&bull; {_sanitize_pdf_text(f)}", body_style) for f in findings
+            _ReportParagraph(f"&bull; {_sanitize_pdf_text(f)}", body_style) for f in findings
         ]
-        finding_table = Table([[p] for p in finding_paragraphs], colWidths=["100%"])
+        finding_table = Table([[p] for p in finding_paragraphs], colWidths=["100%"], splitInRow=1)
         finding_table.setStyle(
             TableStyle([
                 ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#F0F7FF")),
@@ -1167,20 +1540,20 @@ class ReportExportService:
 
         # 3. Data Tables
         for t_data in tables:
-            story.append(Paragraph(_sanitize_pdf_text(t_data.title), h2_style))
+            story.append(_ReportParagraph(_sanitize_pdf_text(t_data.title), h2_style))
             if not t_data.rows:
-                story.append(Paragraph("No records found for this section in the specified period.", body_style))
+                story.append(_ReportParagraph("No records found for this section in the specified period.", body_style))
                 story.append(Spacer(1, 8))
                 continue
 
             tbl_data = []
             # Headers
-            tbl_data.append([Paragraph(_sanitize_pdf_text(h), th_style) for h in t_data.headers])
+            tbl_data.append([_ReportParagraph(_sanitize_pdf_text(h), th_style) for h in t_data.headers])
             # Rows
-            for row in t_data.rows[:25]:  # Safety limit for single page
-                tbl_data.append([Paragraph(_sanitize_pdf_text(str(cell)), tc_style) for cell in row])
+            for row in t_data.rows:  # Paginate with repeated column headings.
+                tbl_data.append([_ReportParagraph(_sanitize_pdf_text(str(cell)), tc_style) for cell in row])
 
-            r_table = Table(tbl_data, repeatRows=1)
+            r_table = Table(tbl_data, repeatRows=1, splitInRow=1)
             r_table.setStyle(
                 TableStyle([
                     ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1E3A8A")),
@@ -1196,17 +1569,17 @@ class ReportExportService:
             story.append(r_table)
             if t_data.notes:
                 story.append(Spacer(1, 2))
-                story.append(Paragraph(_sanitize_pdf_text(t_data.notes), disc_style))
+                story.append(_ReportParagraph(_sanitize_pdf_text(t_data.notes), disc_style))
             story.append(Spacer(1, 10))
 
         # 4. Evidence Provenance & Disclaimer Box
         story.append(KeepTogether([
-            Paragraph("Evidence Provenance & Methodology", h2_style),
-            Paragraph(f"<b>Calculation Method:</b> {_sanitize_pdf_text(provenance.calculation_method)}", body_style),
-            Paragraph(f"<b>Evidence Source:</b> {_sanitize_pdf_text(provenance.evidence_source)}", body_style),
-            Paragraph(f"<b>Classification:</b> {_sanitize_pdf_text(provenance.event_nature)} | <b>Observation Window:</b> {provenance.observation_window or period_str}", body_style),
+            _ReportParagraph("Evidence Provenance & Methodology", h2_style),
+            _ReportParagraph(f"<b>Calculation Method:</b> {_sanitize_pdf_text(provenance.calculation_method)}", body_style),
+            _ReportParagraph(f"<b>Evidence Source:</b> {_sanitize_pdf_text(provenance.evidence_source)}", body_style),
+            _ReportParagraph(f"<b>Classification:</b> {_sanitize_pdf_text(provenance.event_nature)} | <b>Observation Window:</b> {_sanitize_pdf_text(provenance.observation_window or period_str)}", body_style),
             Spacer(1, 4),
-            Paragraph(f"<b>Legal & Audit Disclaimer:</b> {_sanitize_pdf_text(provenance.disclaimer)}", disc_style),
+            _ReportParagraph(f"<b>Disclaimer:</b> {_sanitize_pdf_text(provenance.disclaimer)}", disc_style),
         ]))
 
         doc.build(story)
@@ -1328,7 +1701,8 @@ class ReportExportService:
 
         for k, v in summary.items():
             ws1.cell(row=curr_row, column=1, value=_sanitize_formula(k.replace("_", " ").title()))
-            ws1.cell(row=curr_row, column=2, value=_sanitize_formula(v))
+            safe_val = ", ".join(str(x) for x in v) if isinstance(v, (list, tuple)) else (str(v) if isinstance(v, dict) else v)
+            ws1.cell(row=curr_row, column=2, value=_sanitize_formula(safe_val))
             curr_row += 1
 
         # Tab 2: Detailed Data Tables
@@ -1390,10 +1764,12 @@ class ReportExportService:
         file_format: str,
         report_uid: str,
         title_override: str | None = None,
+        parameters: dict[str, Any] | None = None,
+        role_name: str = "MEMBER",
     ) -> tuple[str, str, dict[str, Any], ReportProvenance, bytes]:
         """Collect deterministic evidence data and render binary bytes for PDF, CSV, or XLSX."""
         title, findings, summary, tables, provenance, _ = self.collect_report_data(
-            business, report_type, start_date, end_date
+            business, report_type, start_date, end_date, parameters=parameters, role_name=role_name
         )
         report_title = title_override.strip() if title_override and title_override.strip() else title
         period_str = f"{start_date.isoformat()} to {end_date.isoformat()}"
@@ -1441,6 +1817,8 @@ class ReportExportService:
             file_format=fmt,
             report_uid=report.report_id,
             title_override=report.title,
+            parameters=report.parameters or {},
+            role_name=str((report.summary_metrics or {}).get("role_visibility") or "MEMBER"),
         )
 
         # Best-effort re-populate ephemeral storage for subsequent downloads in the same worker.
@@ -1466,6 +1844,8 @@ class ReportExportService:
         user: User,
         req: ReportGenerateRequest,
         client_ip: str | None = None,
+        *,
+        role_name: str = "MEMBER",
     ) -> BusinessReport:
         """Orchestrate report generation, persistent storage, and audit logging."""
         start_date, end_date, fmt = self.validate_parameters(
@@ -1481,6 +1861,8 @@ class ReportExportService:
             file_format=fmt,
             report_uid=report_uid,
             title_override=req.title,
+            parameters=req.parameters or {},
+            role_name=role_name,
         )
 
         # Save to isolated tenant filesystem

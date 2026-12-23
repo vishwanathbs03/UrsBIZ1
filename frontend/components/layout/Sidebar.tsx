@@ -132,15 +132,15 @@ export function Sidebar({ className }: SidebarProps) {
       <div className="border-t border-border/80 bg-card/40 p-3.5">
         <div className="shadow-xs rounded-xl border border-border/80 bg-card/80 p-3 text-card-foreground">
           <div className="flex items-center gap-1.5">
-            <ShieldCheck className="size-3.5 shrink-0 text-emerald-400" aria-hidden="true" />
-            <p className="text-[10px] font-bold uppercase tracking-wider text-emerald-400">
+            <ShieldCheck className="size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+            <p className="text-[10px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
               {language === "kn" ? "ಆಧಾರಿತ AI ಎಂಜಿನ್" : "Grounded AI Engine"}
             </p>
           </div>
           <p className="mt-1 text-[11px] leading-tight text-muted-foreground">
             {language === "kn"
-              ? "ಶೂನ್ಯ ಕಲ್ಪನೆ. ಕಟ್ಟುನಿಟ್ಟಾದ ಗಣಿತೀಯ ವಂಶಾವಳಿ."
-              : "Zero hallucinations. Strict mathematical lineage."}
+              ? "ನಿರ್ಧಾರಾತ್ಮಕ ಗಣಿತೀಯ ಲೆಕ್ಕಾಚಾರಗಳು ಮತ್ತು ಸಾಕ್ಷ್ಯದ ಉಲ್ಲೇಖಗಳು."
+              : "Deterministic calculations with cited record lineage."}
           </p>
         </div>
       </div>

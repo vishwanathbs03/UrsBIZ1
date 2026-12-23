@@ -45,25 +45,56 @@ class ChatSessionRepository:
         self._db.refresh(session)
         return session
 
-    def list_sessions(self, *, owner_id: int, business_id: int | None = None) -> Sequence[ChatSession]:
-        """Return sessions for owner and optional business scope, newest first."""
+    def list_sessions(
+        self,
+        *,
+        owner_id: int,
+        business_id: int | None = None,
+        strict_business_scope: bool = False,
+    ) -> Sequence[ChatSession]:
+        """Return sessions for owner and business scope, newest first."""
         stmt = select(ChatSession).where(ChatSession.owner_id == owner_id)
         if business_id is not None:
             stmt = stmt.where(ChatSession.business_id == business_id)
+        elif strict_business_scope:
+            stmt = stmt.where(ChatSession.business_id.is_(None))
         stmt = stmt.order_by(ChatSession.updated_at.desc(), ChatSession.id.desc())
         return tuple(self._db.scalars(stmt).all())
 
-    def get_session(self, *, owner_id: int, session_id: int) -> ChatSession | None:
-        """Return the owner's session, or None if not owned / not found."""
+    def get_session(
+        self,
+        *,
+        owner_id: int,
+        session_id: int,
+        business_id: int | None = None,
+        strict_business_scope: bool = False,
+    ) -> ChatSession | None:
+        """Return the owner's session within the requested business scope, or None."""
         stmt = select(ChatSession).where(
             ChatSession.id == session_id,
             ChatSession.owner_id == owner_id,
         )
+        if business_id is not None:
+            stmt = stmt.where(ChatSession.business_id == business_id)
+        elif strict_business_scope:
+            stmt = stmt.where(ChatSession.business_id.is_(None))
         return self._db.scalars(stmt).first()
 
-    def delete_session(self, *, owner_id: int, session_id: int) -> bool:
-        """Delete the owner's session. Returns True if a row was removed."""
-        session = self.get_session(owner_id=owner_id, session_id=session_id)
+    def delete_session(
+        self,
+        *,
+        owner_id: int,
+        session_id: int,
+        business_id: int | None = None,
+        strict_business_scope: bool = False,
+    ) -> bool:
+        """Delete the owner's session inside the requested scope. Returns True if removed."""
+        session = self.get_session(
+            owner_id=owner_id,
+            session_id=session_id,
+            business_id=business_id,
+            strict_business_scope=strict_business_scope,
+        )
         if session is None:
             return False
         self._db.delete(session)

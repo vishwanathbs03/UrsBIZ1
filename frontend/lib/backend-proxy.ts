@@ -29,19 +29,18 @@ const STRIP_RESPONSE_HEADERS = new Set([
 const NULL_BODY_STATUSES = new Set([204, 205, 304]);
 
 function resolveBackendOrigin(): string | null {
-  const boundUrl = process.env.BACKEND_URL?.trim();
-  if (boundUrl) {
-    return boundUrl.replace(/\/+$/, "");
+  const explicitUrl =
+    process.env.BACKEND_URL?.trim() ||
+    process.env.NEXT_PUBLIC_API_URL?.trim() ||
+    process.env.NEXT_PUBLIC_API_BASE_URL?.trim();
+  if (explicitUrl) {
+    return explicitUrl.replace(/\/api\/v1\/?$/, "").replace(/\/+$/, "");
   }
 
-  // Only allow explicit/local fallback outside production so production
-  // deployments fail closed if the internal service binding is missing.
+  // Only allow localhost fallback outside production so production
+  // deployments fail closed if no backend origin is configured.
   if (process.env.NODE_ENV !== "production") {
-    const devUrl =
-      process.env.NEXT_PUBLIC_API_URL?.trim() ||
-      process.env.NEXT_PUBLIC_API_BASE_URL?.trim() ||
-      "http://127.0.0.1:8001";
-    return devUrl.replace(/\/api\/v1\/?$/, "").replace(/\/+$/, "");
+    return "http://127.0.0.1:8001";
   }
 
   return null;

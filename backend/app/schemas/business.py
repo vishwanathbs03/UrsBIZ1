@@ -475,7 +475,7 @@ class BusinessMinimalCreate(BaseModel):
     @classmethod
     def _no_future_year(cls, value: int) -> int:
         """Mirror the wizard's BasicSection year rule."""
-        if value > datetime.utcnow().year:
+        if value > datetime.now(timezone.utc).year:
             raise ValueError("Established year cannot be in the future.")
         return value
 

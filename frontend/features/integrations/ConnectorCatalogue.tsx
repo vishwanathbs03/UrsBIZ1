@@ -64,7 +64,7 @@ export const ConnectorCatalogue: React.FC<ConnectorCatalogueProps> = ({
             Available Data Connectors
           </h2>
           <p className="text-sm text-muted-foreground">
-            Connect accounting software, ERPs, and POS feeds to automatically synchronize business transactions.
+            Connector specifications and offline fixture adapters. Live external accounting sync is disabled in this build — use Sales CSV/XLSX upload for reconciled imports.
           </p>
         </div>
       </div>

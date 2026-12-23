@@ -13,7 +13,7 @@ import {
   requireDemoCreds,
 } from "./fixtures/demo-fixture";
 
-test.describe("H7.9 — Judge Ready Screenshots", () => {
+test.describe("H7.9 — Judge Ready Screenshots @live-ai", () => {
   test.use({ baseURL: E2E_BASE_URL });
 
   async function login(page: import("@playwright/test").Page): Promise<void> {

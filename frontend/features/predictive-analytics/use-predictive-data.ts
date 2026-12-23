@@ -8,6 +8,7 @@ import {
   roadmapService,
   twinService,
 } from "@/services";
+import { useAuth } from "@/hooks/use-auth";
 import { queryKeys } from "@/lib/query-keys";
 import type {
   RecommendationsResponse,
@@ -42,23 +43,32 @@ export interface UsePredictiveDataResult {
 // --------------------------------------------------------------------------- //
 
 export function useTwinQuery() {
+  const { user } = useAuth();
+  const activeBusinessId = user?.active_business_id ?? null;
   return useQuery<TwinResponse>({
-    queryKey: queryKeys.twin(),
+    queryKey: queryKeys.twin(activeBusinessId),
     queryFn: () => twinService.compute(),
+    enabled: Boolean(user),
   });
 }
 
 export function useRoadmapQuery() {
+  const { user } = useAuth();
+  const activeBusinessId = user?.active_business_id ?? null;
   return useQuery<RoadmapResponse>({
-    queryKey: queryKeys.roadmap(),
+    queryKey: queryKeys.roadmap(activeBusinessId),
     queryFn: () => roadmapService.compute(),
+    enabled: Boolean(user),
   });
 }
 
 export function useRecommendationsQuery() {
+  const { user } = useAuth();
+  const activeBusinessId = user?.active_business_id ?? null;
   return useQuery<RecommendationsResponse>({
-    queryKey: queryKeys.recommendations(),
+    queryKey: queryKeys.recommendations(activeBusinessId),
     queryFn: () => recommendationsService.compute(),
+    enabled: Boolean(user),
   });
 }
 

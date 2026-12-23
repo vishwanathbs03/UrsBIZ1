@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import {
   FileText,
   History,
@@ -50,13 +50,16 @@ export function ReportExportCentreView({ onSwitchToPrintView }: ReportExportCent
   // Modals state
   const [configItem, setConfigItem] = useState<ReportCatalogItem | null>(null);
   const [previewData, setPreviewData] = useState<ReportPreviewResponse | null>(null);
+  const [previewParameters, setPreviewParameters] = useState<Record<string, unknown> | undefined>(undefined);
   const [isPreviewOpen, setIsPreviewOpen] = useState(false);
   const [isGenerating, setIsGenerating] = useState(false);
   const [bannerMessage, setBannerMessage] = useState<{ type: "success" | "error"; text: string } | null>(
     null
   );
+  const scopeEpochRef = useRef(0);
 
   const loadData = useCallback(async () => {
+    const reqEpoch = scopeEpochRef.current;
     setIsLoading(true);
     setError(null);
     try {
@@ -64,32 +67,62 @@ export function ReportExportCentreView({ onSwitchToPrintView }: ReportExportCent
         reportsService.getCatalog(),
         reportsService.getHistory(1, 20),
       ]);
+      if (reqEpoch !== scopeEpochRef.current) return;
       setCatalog(catRes.items ?? catRes.catalog ?? []);
       setHistory(histRes.items || []);
       setHistoryTotal(histRes.total || 0);
+      setHistoryPage(1);
     } catch (err: any) {
+      if (reqEpoch !== scopeEpochRef.current) return;
       setError(err?.message || "Failed to load report export catalogue.");
     } finally {
-      setIsLoading(false);
+      if (reqEpoch === scopeEpochRef.current) {
+        setIsLoading(false);
+      }
     }
   }, []);
 
   const loadHistory = useCallback(async (page: number) => {
+    const reqEpoch = scopeEpochRef.current;
     setIsHistoryLoading(true);
     try {
       const histRes = await reportsService.getHistory(page, 20);
+      if (reqEpoch !== scopeEpochRef.current) return;
       setHistory(histRes.items || []);
       setHistoryTotal(histRes.total || 0);
       setHistoryPage(page);
     } catch (err: any) {
-      setBannerMessage({ type: "error", text: "Failed to refresh export history." });
+      if (reqEpoch !== scopeEpochRef.current) return;
+      setBannerMessage({ type: "error", text: err?.message || "Failed to refresh export history." });
     } finally {
-      setIsHistoryLoading(false);
+      if (reqEpoch === scopeEpochRef.current) {
+        setIsHistoryLoading(false);
+      }
     }
   }, []);
 
   useEffect(() => {
     loadData();
+    const resetScope = (reload: boolean) => {
+      scopeEpochRef.current += 1;
+      setConfigItem(null);
+      setPreviewData(null);
+      setPreviewParameters(undefined);
+      setIsPreviewOpen(false);
+      setIsGenerating(false);
+      setBannerMessage(null);
+      setHistory([]);
+      setHistoryTotal(0);
+      if (reload) void loadData();
+    };
+    const onBusinessChanged = () => resetScope(true);
+    const onSignedOut = () => resetScope(false);
+    window.addEventListener("ursbiz:business-changed", onBusinessChanged);
+    window.addEventListener("ursbiz:signed-out", onSignedOut);
+    return () => {
+      window.removeEventListener("ursbiz:business-changed", onBusinessChanged);
+      window.removeEventListener("ursbiz:signed-out", onSignedOut);
+    };
   }, [loadData]);
 
   const handleOpenConfig = (item: ReportCatalogItem) => {
@@ -97,12 +130,16 @@ export function ReportExportCentreView({ onSwitchToPrintView }: ReportExportCent
   };
 
   const handleTriggerPreview = async (req: ReportPreviewRequest) => {
+    const reqEpoch = scopeEpochRef.current;
     try {
       const preview = await reportsService.previewReport(req);
+      if (reqEpoch !== scopeEpochRef.current) return;
       setPreviewData(preview);
+      setPreviewParameters(req.parameters);
       setIsPreviewOpen(true);
       setConfigItem(null);
     } catch (err: any) {
+      if (reqEpoch !== scopeEpochRef.current) return;
       setBannerMessage({
         type: "error",
         text: err?.message || "Failed to fetch report preview.",
@@ -111,9 +148,11 @@ export function ReportExportCentreView({ onSwitchToPrintView }: ReportExportCent
   };
 
   const handleTriggerGenerate = async (req: ReportGenerateRequest) => {
+    const reqEpoch = scopeEpochRef.current;
     setIsGenerating(true);
     try {
       const generated = await reportsService.generateReport(req);
+      if (reqEpoch !== scopeEpochRef.current) return;
       setBannerMessage({
         type: "success",
         text: `Successfully generated ${generated.title} (${generated.file_format.toUpperCase()}). Initiating download...`,
@@ -122,43 +161,50 @@ export function ReportExportCentreView({ onSwitchToPrintView }: ReportExportCent
       setIsPreviewOpen(false);
 
       // Trigger direct download
+      const downloadKey = generated.report_id || generated.id;
+      const startPart = generated.period_start || req.period_start || "start";
+      const endPart = generated.period_end || req.period_end || "end";
       await reportsService.downloadReport(
-        generated.id,
-        `${generated.report_type}_${generated.period_start}_to_${generated.period_end}.${generated.file_format}`
+        downloadKey,
+        `${generated.report_type}_${startPart}_to_${endPart}.${generated.file_format}`
       );
+      if (reqEpoch !== scopeEpochRef.current) return;
 
       // Refresh export history
       await loadHistory(1);
     } catch (err: any) {
+      if (reqEpoch !== scopeEpochRef.current) return;
       setBannerMessage({
         type: "error",
         text: err?.message || "Report generation failed. Please verify source data and try again.",
       });
     } finally {
-      setIsGenerating(false);
+      if (reqEpoch === scopeEpochRef.current) {
+        setIsGenerating(false);
+      }
     }
   };
 
   const handleDownloadHistorical = async (report: ReportItemOut) => {
     try {
       await reportsService.downloadReport(
-        report.id,
-        `${report.report_type}_${report.period_start}_to_${report.period_end}.${report.file_format}`
+        report.report_id || report.id,
+        `${report.report_type}_${report.period_start || "start"}_to_${report.period_end || "end"}.${report.file_format}`
       );
       // Refresh count
       loadHistory(historyPage);
     } catch (err: any) {
-      setBannerMessage({ type: "error", text: "Download failed." });
+      setBannerMessage({ type: "error", text: err?.message || "Download failed." });
     }
   };
 
-  const handleDeleteHistorical = async (id: number) => {
+  const handleDeleteHistorical = async (id: number | string) => {
     try {
       await reportsService.deleteReport(id);
-      setBannerMessage({ type: "success", text: "Report export archived successfully." });
+      setBannerMessage({ type: "success", text: `Report export ${id} archived successfully.` });
       loadHistory(historyPage);
     } catch (err: any) {
-      setBannerMessage({ type: "error", text: "Failed to archive report." });
+      setBannerMessage({ type: "error", text: err?.message || "Failed to archive report." });
     }
   };
 
@@ -216,17 +262,17 @@ export function ReportExportCentreView({ onSwitchToPrintView }: ReportExportCent
         <div className="space-y-1">
           <div className="flex items-center gap-2">
             <span className="text-[11px] font-bold uppercase tracking-wider text-primary">
-              Phase 6.25 Extension Pack
+              Report Exports
             </span>
             <Badge variant="outline" className="text-[10px] font-semibold">
-              Evidence-Backed Exports
+              Deterministic Exports
             </Badge>
           </div>
           <h1 className="text-2xl sm:text-3xl font-extrabold text-foreground tracking-tight">
             Reports & Evidence Export Centre
           </h1>
           <p className="text-xs sm:text-sm text-muted-foreground max-w-3xl">
-            Generate verifiable, reproducible business reports across commercial, strategic, and governance domains. All figures are deterministically calculated with immutable audit snapshots.
+            Generate reproducible business reports from your profile and uploaded records. Missing periods and unverified inputs are disclosed explicitly.
           </p>
         </div>
 
@@ -315,6 +361,7 @@ export function ReportExportCentreView({ onSwitchToPrintView }: ReportExportCent
           onClose={() => {
             setIsPreviewOpen(false);
             setPreviewData(null);
+            setPreviewParameters(undefined);
           }}
           onProceedToGenerate={(fmt) => {
             handleTriggerGenerate({
@@ -323,6 +370,7 @@ export function ReportExportCentreView({ onSwitchToPrintView }: ReportExportCent
               period_start: previewData.period_start,
               period_end: previewData.period_end,
               include_ai_summary: true,
+              parameters: previewParameters,
             });
           }}
           isGenerating={isGenerating}

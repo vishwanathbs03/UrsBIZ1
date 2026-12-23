@@ -1,0 +1,3 @@
+invoice_id,buyer_alias,invoice_date,due_date,gross_inr,review_state,next_step
+INV-901,Example Shop,2026-12-01,2026-12-10,9000,OPEN,Verify
+INV-902,Example Shop,2026-12-02,2026-12-11,9000,OPEN,Verify

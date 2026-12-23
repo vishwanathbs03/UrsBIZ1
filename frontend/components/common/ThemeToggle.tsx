@@ -22,7 +22,7 @@ function readStoredTheme(): "light" | "dark" {
   try {
     const stored = window.localStorage.getItem(STORAGE_KEY);
     if (stored === "dark" || stored === "light") return stored;
-  } catch (_) {
+  } catch {
     /* fall through */
   }
   // Default to dark for the official Dark Neon SaaS experience
@@ -39,8 +39,10 @@ export function applyTheme(theme: "light" | "dark"): void {
   const root = document.documentElement;
   if (theme === "dark") {
     root.classList.add("dark");
+    root.classList.remove("light");
   } else {
     root.classList.remove("dark");
+    root.classList.add("light");
   }
 }
 
@@ -61,7 +63,7 @@ export function ThemeToggle() {
     applyTheme(next);
     try {
       window.localStorage.setItem(STORAGE_KEY, next);
-    } catch (_) {
+    } catch {
       /* storage may be unavailable in incognito; non-fatal */
     }
   };

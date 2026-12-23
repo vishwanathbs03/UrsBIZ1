@@ -56,6 +56,7 @@ from app.services.ai.tool_router.types import (
     SalesTrendsArgs,
     ScenarioArgs,
     SearchSchemesArgs,
+    WeeklyCashReviewArgs,
 )
 
 
@@ -525,6 +526,19 @@ OPEN_ENDED_TOOL_REGISTRY: dict[str, ToolSpec] = {
         evidence_kind=EvidenceKind.SCORE,
         intents=_ALL_INTENTS,
         rationale="Deterministic Business Metrics Calculator.",
+    ),
+    "get_weekly_cash_review": ToolSpec(
+        name="get_weekly_cash_review",
+        description=(
+            "Read-only weekly cash balance calculation returning confirmed opening cash, "
+            "daily projected closings, first shortfall, listed obligations, and contact holds. "
+            "Never modifies records or sends messages."
+        ),
+        arg_schema=WeeklyCashReviewArgs,
+        engine_name="weekly_cash_review",
+        evidence_kind=EvidenceKind.SCORE,
+        intents=_ALL_INTENTS,
+        rationale="R31 read-only deterministic weekly cash review tool (pilot-1).",
     ),
 }
 

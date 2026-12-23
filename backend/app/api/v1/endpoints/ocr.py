@@ -103,7 +103,7 @@ def post_ocr(
         file_bytes = file.file.read()
     except Exception as exc:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=f"Failed to read uploaded file: {exc!s}",
         ) from exc
 
@@ -114,7 +114,7 @@ def post_ocr(
         )
     except EmptyUploadError as exc:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=str(exc),
         ) from exc
     except UnsupportedFormatError as exc:
@@ -130,7 +130,7 @@ def post_ocr(
         ) from exc
     except OversizedFileError as exc:
         raise HTTPException(
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
             detail=(
                 f"{exc} (max {MAX_UPLOAD_BYTES} bytes / 10 MB)."
             ),

@@ -115,3 +115,23 @@ BUILD_INFO = Gauge(
     labelnames=("version", "env"),
     registry=REGISTRY,
 )
+
+
+# Only fixed categories may be used as labels. Never label with business,
+# filename, customer, receipt reference, amount, or free-form error text.
+CASH_PREVIEWS = Counter(
+    "ursbiz_cash_previews_total", "Cash previews by validation outcome.",
+    labelnames=("outcome",), registry=REGISTRY,
+)
+CASH_REJECTED_ROWS = Counter(
+    "ursbiz_cash_rejected_rows_total", "Rows rejected during cash preview validation.",
+    registry=REGISTRY,
+)
+CASH_CONTROL_MISMATCHES = Counter(
+    "ursbiz_cash_control_mismatches_total", "File totals different from supplied control totals.",
+    registry=REGISTRY,
+)
+CASH_REVIEWS = Counter(
+    "ursbiz_cash_reviews_total", "Weekly review API reads by opening balance status.",
+    labelnames=("status",), registry=REGISTRY,
+)

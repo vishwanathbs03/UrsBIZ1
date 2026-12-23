@@ -15,6 +15,9 @@ class ActionItemCreate(BaseModel):
     category: str = Field(default="To Do", description="To Do, In Progress, Completed")
     priority: str = Field(default="Medium", description="Critical, High, Medium, Low")
     due_date: str | None = None
+    task_scope: str = Field(default="general", pattern="^(general|financial)$")
+    business_id: int | None = None
+    assigned_to_user_id: int | None = None
 
 
 class ActionItemUpdate(BaseModel):
@@ -28,6 +31,9 @@ class ActionItemUpdate(BaseModel):
     priority: str | None = None
     due_date: str | None = None
     is_completed: bool | None = None
+    task_scope: str | None = Field(default=None, pattern="^(general|financial)$")
+    business_id: int | None = None
+    assigned_to_user_id: int | None = None
 
 
 class ActionItemOut(BaseModel):
@@ -37,6 +43,9 @@ class ActionItemOut(BaseModel):
 
     id: int
     owner_id: int
+    business_id: int | None = None
+    task_scope: str = "general"
+    assigned_to_user_id: int | None = None
     title: str
     description: str | None = None
     category: str

@@ -25,7 +25,7 @@ import pytest
 from sqlalchemy.orm import Session
 
 BACKEND = Path(__file__).resolve().parents[1]
-os.environ["DATABASE_URL"] = "sqlite:///" + str(BACKEND / "atlas_ai.db").replace("\\", "/")
+os.environ.setdefault("DATABASE_URL", "sqlite:///" + str(BACKEND / "atlas_ai.db").replace("\\", "/"))
 
 from app.models.business import Business
 from app.models.user import User

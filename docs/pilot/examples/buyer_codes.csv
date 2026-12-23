@@ -1,0 +1,4 @@
+invoice_id,buyer_alias,invoice_date,due_date,gross_inr,review_state,next_step,buyer_id
+BR-1,Shop,2026-12-01,2026-12-10,7500,OPEN,Verify,CUST-1
+BR-2,Shop,2026-12-01,2026-12-10,7500,OPEN,Verify,CUST-2
+BR-3,Shop Branch,2026-12-01,2026-12-10,7500,OPEN,Verify,CUST-1

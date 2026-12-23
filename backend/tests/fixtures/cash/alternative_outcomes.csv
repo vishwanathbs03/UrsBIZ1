@@ -1,0 +1,5 @@
+case,receipt_on,new_receipt_inr,friday_position_inr,A101_balance_after_receipt_inr,friday_gap_inr,reason
+No new receipt,,0,-22000,24000,22000,Keep promise separate
+Full on time,2026-12-17,24000,2000,0,0,Thursday receipt covers Friday gap
+Partial,2026-12-17,10000,-12000,14000,12000,Partial receipt leaves 14000 due on A-101
+Late,2026-12-19,24000,-22000,0,22000,Saturday cash cannot cover Friday. Invoice balance column is after Saturday receipt.

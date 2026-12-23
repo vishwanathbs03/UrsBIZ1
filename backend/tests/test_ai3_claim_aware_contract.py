@@ -912,11 +912,11 @@ def test_53_fallback_server_confidence_is_100():
 
 
 def test_54_fallback_empty_when_no_context():
-    """When no AssistantContext is available, the payload is the empty stub."""
+    """When no AssistantContext is available, the empty stub is unscored (None, not misleading 0)."""
     payload = build_fallback_claim_aware(SimpleNamespace(context=None))
     assert payload["answer"] == ""
     assert payload["claims"] == []
-    assert payload["server_confidence"] == 0
+    assert payload["server_confidence"] is None
 
 
 def test_55_fallback_maps_top_recommendations():

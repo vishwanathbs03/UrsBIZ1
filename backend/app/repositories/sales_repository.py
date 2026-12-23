@@ -3,12 +3,18 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import date, datetime, time, timezone
 from typing import Any, Optional
 from sqlalchemy import desc, func, select
 from sqlalchemy.orm import Session
 
 from app.models.sales import SalesTransaction, SalesUpload
+from app.services.sales.identity import (
+    build_sales_identities,
+    indian_fiscal_year,
+    normalize_token,
+    parse_invoice_series_and_number,
+)
 
 
 class SalesRepository:
@@ -34,8 +40,9 @@ class SalesRepository:
         column_mapping: dict[str, Any] | None,
         quality_summary: dict[str, Any] | None,
         error_message: str | None = None,
+        commit: bool = True,
     ) -> SalesUpload:
-        """Create and persist a SalesUpload record."""
+        """Create and persist (or flush within outer atomic transaction) a SalesUpload record."""
         upload = SalesUpload(
             business_id=business_id,
             filename=filename,
@@ -50,12 +57,19 @@ class SalesRepository:
             error_message=error_message,
         )
         self.db.add(upload)
-        self.db.commit()
-        self.db.refresh(upload)
+        if commit:
+            self.db.commit()
+            self.db.refresh(upload)
+        else:
+            self.db.flush()
         return upload
 
     def bulk_insert_transactions(
-        self, upload_id: int, business_id: int, rows: list[dict[str, Any]]
+        self,
+        upload_id: int,
+        business_id: int,
+        rows: list[dict[str, Any]],
+        commit: bool = True,
     ) -> int:
         """Insert normalized transactions in bulk for an upload."""
         if not rows:
@@ -74,12 +88,16 @@ class SalesRepository:
                 quantity=float(r["quantity"]),
                 unit_price=float(r["unit_price"]),
                 total_amount=float(r["total_amount"]),
+                line_item_id=r.get("line_item_id"),
                 is_duplicate=bool(r.get("is_duplicate", False)),
             )
             for r in rows
         ]
         self.db.add_all(transactions)
-        self.db.commit()
+        if commit:
+            self.db.commit()
+        else:
+            self.db.flush()
         return len(transactions)
 
     def get_uploads_for_business(self, business_id: int) -> list[SalesUpload]:
@@ -110,33 +128,69 @@ class SalesRepository:
         self.db.commit()
         return True
 
-    def get_transaction_fingerprints(self, business_id: int) -> set[tuple]:
-        """Fetch existing transaction fingerprints to prevent duplicate inflation across uploads."""
+    def get_transaction_identity_index(
+        self, business_id: int
+    ) -> tuple[set[tuple], dict[tuple, dict[str, Any]]]:
+        """Build unified exact-duplicate fingerprints and invoice revision slot map for a business."""
+        uploads = (
+            self.db.query(SalesUpload.id, SalesUpload.column_mapping)
+            .filter(SalesUpload.business_id == business_id)
+            .all()
+        )
+        source_by_upload: dict[int, str] = {}
+        for up_id, col_map in uploads:
+            src = "file_upload"
+            if isinstance(col_map, dict) and col_map.get("source_system"):
+                src = str(col_map["source_system"])
+            source_by_upload[up_id] = src
+
         txns = (
             self.db.query(
+                SalesTransaction.upload_id,
                 SalesTransaction.transaction_date,
                 SalesTransaction.invoice_id,
+                SalesTransaction.product_id,
                 SalesTransaction.product_name,
                 SalesTransaction.customer_name,
                 SalesTransaction.customer_id,
+                SalesTransaction.line_item_id,
                 SalesTransaction.quantity,
                 SalesTransaction.total_amount,
             )
             .filter(SalesTransaction.business_id == business_id)
             .all()
         )
-        fps: set[tuple] = set()
+
+        exact_fps: set[tuple] = set()
+        slots: dict[tuple, dict[str, Any]] = {}
         for t in txns:
-            p_name = (t.product_name or "").strip().lower()
-            q_val = round(float(t.quantity), 4)
-            tot_val = round(float(t.total_amount), 2)
-            if t.invoice_id:
-                fps.add(("inv", t.invoice_id.strip().lower(), p_name, q_val, tot_val))
-            else:
-                date_str = t.transaction_date.strftime("%Y-%m-%d")
-                c_name = (t.customer_name or t.customer_id or "").strip().lower()
-                fps.add(("date", date_str, c_name, p_name, q_val, tot_val))
-        return fps
+            src = source_by_upload.get(t.upload_id, "file_upload")
+            exact_fp, slot_key = build_sales_identities(
+                business_id=business_id,
+                source_system=src,
+                transaction_date=t.transaction_date,
+                invoice_id=t.invoice_id,
+                product_name=t.product_name,
+                quantity=t.quantity,
+                total_amount=t.total_amount,
+                customer_name=t.customer_name,
+                customer_id=t.customer_id,
+                product_id=t.product_id,
+                line_item_id=t.line_item_id,
+            )
+            exact_fps.add(exact_fp)
+            if slot_key is not None:
+                slots[slot_key] = {
+                    "quantity": round(float(t.quantity), 4),
+                    "total_amount": round(float(t.total_amount), 2),
+                    "date": t.transaction_date.strftime("%Y-%m-%d"),
+                }
+        return exact_fps, slots
+
+    def get_transaction_fingerprints(self, business_id: int) -> set[tuple]:
+        """Fetch canonical existing transaction fingerprints using the unified identity rule."""
+        exact_fps, _slots = self.get_transaction_identity_index(business_id)
+        return exact_fps
 
     # =========================================================================
     # Aggregations & Analytics
@@ -163,6 +217,20 @@ class SalesRepository:
             or 0
         )
 
+        uploads = self.get_uploads_for_business(business_id)
+        incomplete_uploads = [
+            u
+            for u in uploads
+            if u.status != "processed" or (u.invalid_row_count or 0) > 0
+        ]
+        held_or_rejected_total = sum(int(u.invalid_row_count or 0) for u in uploads)
+        completeness_notice = None
+        if incomplete_uploads:
+            completeness_notice = (
+                f"{len(incomplete_uploads)} upload batch(es) have {held_or_rejected_total} held or rejected row(s); "
+                "partial totals omit those unaccepted source rows."
+            )
+
         if not txns:
             return {
                 "has_sales_data": False,
@@ -174,9 +242,14 @@ class SalesRepository:
                 "first_transaction_date": None,
                 "latest_transaction_date": None,
                 "date_range_days": 0,
-                "latest_upload_id": None,
-                "latest_upload_filename": None,
+                "elapsed_days": 0,
+                "inclusive_calendar_days": 0,
+                "latest_upload_id": uploads[0].id if uploads else None,
+                "latest_upload_filename": uploads[0].filename if uploads else None,
                 "duplicate_transactions_excluded": duplicate_count,
+                "incomplete_upload_count": len(incomplete_uploads),
+                "held_or_rejected_rows_count": held_or_rejected_total,
+                "completeness_notice": completeness_notice,
             }
 
         total_rev = sum(t.total_amount for t in txns)
@@ -192,12 +265,7 @@ class SalesRepository:
         max_date = max(dates)
         date_span = (max_date - min_date).days
 
-        latest_upload = (
-            self.db.query(SalesUpload)
-            .filter(SalesUpload.business_id == business_id)
-            .order_by(desc(SalesUpload.created_at))
-            .first()
-        )
+        latest_upload = uploads[0] if uploads else None
 
         return {
             "has_sales_data": True,
@@ -209,68 +277,166 @@ class SalesRepository:
             "first_transaction_date": min_date.strftime("%Y-%m-%d"),
             "latest_transaction_date": max_date.strftime("%Y-%m-%d"),
             "date_range_days": date_span,
+            "elapsed_days": date_span,
+            "inclusive_calendar_days": date_span + 1,
             "latest_upload_id": latest_upload.id if latest_upload else None,
             "latest_upload_filename": latest_upload.filename if latest_upload else None,
             "duplicate_transactions_excluded": duplicate_count,
+            "incomplete_upload_count": len(incomplete_uploads),
+            "held_or_rejected_rows_count": held_or_rejected_total,
+            "completeness_notice": completeness_notice,
         }
 
     def get_customer_insights(
-        self, business_id: int, include_duplicates: bool = False
+        self,
+        business_id: int,
+        include_duplicates: bool = False,
+        start_date: date | datetime | None = None,
+        end_date: date | datetime | None = None,
     ) -> dict[str, Any]:
-        """Compute deterministic customer purchase metrics and retention analysis."""
+        """Compute deterministic customer purchase metrics using distinct invoices & stable IDs."""
         query = self.db.query(SalesTransaction).filter(
             SalesTransaction.business_id == business_id
         )
         if not include_duplicates:
             query = query.filter(SalesTransaction.is_duplicate.is_(False))
+        if start_date is not None:
+            s_dt = (
+                datetime.combine(start_date, time.min)
+                if isinstance(start_date, date) and not isinstance(start_date, datetime)
+                else start_date
+            )
+            query = query.filter(SalesTransaction.transaction_date >= s_dt)
+        if end_date is not None:
+            e_dt = (
+                datetime.combine(end_date, time.max)
+                if isinstance(end_date, date) and not isinstance(end_date, datetime)
+                else end_date
+            )
+            query = query.filter(SalesTransaction.transaction_date <= e_dt)
         txns = query.order_by(SalesTransaction.transaction_date.asc()).all()
 
         if not txns:
             return {
                 "total_customers": 0,
+                "eligible_buyers": 0,
                 "new_customers": 0,
                 "repeat_customers": 0,
-                "repeat_rate_pct": 0.0,
+                "repeat_rate_pct": None,
+                "repeat_rate_unavailable_reason": "no_sales_data",
+                "order_identity_warning": None,
+                "total_revenue": 0.0,
                 "average_order_value": 0.0,
                 "purchase_frequency": 0.0,
+                "distinct_invoices": 0,
+                "total_line_items": 0,
+                "total_units_sold": 0.0,
+                "invoice_aov": None,
+                "average_line_value": 0.0,
+                "uninvoiced_line_count": 0,
+                "uninvoiced_revenue": 0.0,
+                "anonymous_walkin_transactions": 0,
+                "anonymous_walkin_revenue": 0.0,
+                "order_basis": "distinct_invoices",
                 "top_customers_by_revenue": [],
                 "declining_customers": [],
                 "history_span_days": 0,
                 "declining_threshold_days": 60,
                 "dataset_reference_date": None,
+                "period_start": start_date.strftime("%Y-%m-%d") if start_date else None,
+                "period_end": end_date.strftime("%Y-%m-%d") if end_date else None,
             }
 
         dataset_max_date = max(t.transaction_date for t in txns)
         dataset_min_date = min(t.transaction_date for t in txns)
         history_span = (dataset_max_date - dataset_min_date).days
 
-        # Group transactions by normalized customer key
-        by_customer: dict[str, list[SalesTransaction]] = defaultdict(list)
+        # Group strictly identified buyers: prefer stable customer_id, else normalized name.
+        # Unidentified walk-in rows are kept separate and excluded from repeat-buyer stats.
+        by_customer: dict[tuple[str, str], list[SalesTransaction]] = defaultdict(list)
+        anonymous_items: list[SalesTransaction] = []
         for t in txns:
-            key = t.customer_name or t.customer_id or "Anonymous / Walk-in"
-            by_customer[key].append(t)
+            c_id = normalize_token(t.customer_id)
+            c_name = normalize_token(t.customer_name)
+            if not c_id and not c_name:
+                anonymous_items.append(t)
+            elif c_id:
+                by_customer[("id", c_id)].append(t)
+            else:
+                by_customer[("name", c_name)].append(t)
 
         customer_metrics = []
         new_cust_count = 0
         repeat_cust_count = 0
         declining_customers = []
 
-        for name, items in by_customer.items():
-            tot_rev = sum(i.total_amount for i in items)
-            order_count = len(items)
+        total_distinct_invoices = 0
+        total_invoiced_rev = 0.0
+        total_uninvoiced_lines = 0
+        total_uninvoiced_rev = 0.0
+        total_identified_lines = 0
+        total_identified_rev = 0.0
+
+        eligible_buyers = 0
+        for (_key_kind, _key_val), items in by_customer.items():
+            tot_rev = sum(float(i.total_amount) for i in items)
+            tot_units = round(sum(float(i.quantity) for i in items), 2)
+            line_count = len(items)
             c_min_date = min(i.transaction_date for i in items)
             c_max_date = max(i.transaction_date for i in items)
-            aov = round(tot_rev / order_count, 2) if order_count > 0 else 0.0
-            is_repeat = order_count >= 2
+
+            invoiced_items = [i for i in items if i.invoice_id and i.invoice_id.strip()]
+            uninvoiced_items = [i for i in items if not (i.invoice_id and i.invoice_id.strip())]
+
+            distinct_inv_keys = {
+                (
+                    indian_fiscal_year(i.transaction_date),
+                    *parse_invoice_series_and_number(i.invoice_id),
+                )
+                for i in invoiced_items
+            }
+            inv_count = len(distinct_inv_keys)
+            inv_rev = sum(float(i.total_amount) for i in invoiced_items)
+            uninv_rev = sum(float(i.total_amount) for i in uninvoiced_items)
+            avg_line_val = round(tot_rev / line_count, 2) if line_count > 0 else 0.0
+
+            total_distinct_invoices += inv_count
+            total_invoiced_rev += inv_rev
+            total_uninvoiced_lines += len(uninvoiced_items)
+            total_uninvoiced_rev += uninv_rev
+            total_identified_lines += line_count
+            total_identified_rev += tot_rev
+
+            if invoiced_items and not uninvoiced_items:
+                order_count = inv_count
+                cust_basis = "distinct_invoices"
+                cust_inv_aov: Optional[float] = round(inv_rev / inv_count, 2) if inv_count > 0 else 0.0
+                aov = cust_inv_aov or 0.0
+                eligible_buyers += 1
+                is_repeat = inv_count >= 2
+            elif invoiced_items and uninvoiced_items:
+                # Only distinct invoiced orders count toward orders and repeat status;
+                # uninvoiced lines remain in revenue and are flagged separately.
+                order_count = inv_count
+                cust_basis = "mixed"
+                cust_inv_aov = round(inv_rev / inv_count, 2) if inv_count > 0 else None
+                aov = cust_inv_aov or avg_line_val
+                eligible_buyers += 1
+                is_repeat = inv_count >= 2
+            else:
+                # Line-only data (invoice identity absent): never treat each item row
+                # as a separate order or repeat purchase.
+                order_count = 0
+                cust_basis = "line_rows_no_invoice_id"
+                cust_inv_aov = None
+                aov = avg_line_val
+                is_repeat = False
 
             if is_repeat:
                 repeat_cust_count += 1
             else:
                 new_cust_count += 1
 
-            # Inactivity status determination
-            # Customer is Declining if no purchase in >= 60 days relative to dataset_max_date
-            # provided the overall business history spans >= 90 days.
             days_since_last = (dataset_max_date - c_max_date).days
             if history_span >= 90 and days_since_last >= 60:
                 status = "Declining"
@@ -279,14 +445,29 @@ class SalesRepository:
             else:
                 status = "Active"
 
+            display_name = next(
+                (i.customer_name.strip() for i in items if i.customer_name and i.customer_name.strip()),
+                items[0].customer_id or "Unknown Buyer",
+            )
+            display_cid = next(
+                (i.customer_id.strip() for i in items if i.customer_id and i.customer_id.strip()),
+                None,
+            )
+
             metric = {
-                "customer_name": name,
-                "customer_id": items[0].customer_id,
+                "customer_name": display_name,
+                "customer_id": display_cid,
                 "total_revenue": round(tot_rev, 2),
                 "total_orders": order_count,
+                "distinct_invoices": inv_count,
+                "line_items_count": line_count,
+                "total_units": tot_units,
                 "first_purchase_date": c_min_date.strftime("%Y-%m-%d"),
                 "latest_purchase_date": c_max_date.strftime("%Y-%m-%d"),
                 "average_order_value": aov,
+                "invoice_aov": cust_inv_aov,
+                "average_line_value": avg_line_val,
+                "order_basis": cust_basis,
                 "is_repeat": is_repeat,
                 "status": status,
             }
@@ -294,42 +475,116 @@ class SalesRepository:
             if status == "Declining":
                 declining_customers.append(metric)
 
+        # Also account for invoice / line counts on unidentified walk-ins (excluded from customer/repeat metrics)
+        anon_inv_items = [i for i in anonymous_items if i.invoice_id and i.invoice_id.strip()]
+        anon_uninv_items = [i for i in anonymous_items if not (i.invoice_id and i.invoice_id.strip())]
+        anon_inv_keys = {
+            (indian_fiscal_year(i.transaction_date), *parse_invoice_series_and_number(i.invoice_id))
+            for i in anon_inv_items
+        }
+        all_lines_count = total_identified_lines + len(anonymous_items)
+        all_rev = total_identified_rev + sum(float(i.total_amount) for i in anonymous_items)
+        all_units = round(sum(float(t.quantity) for t in txns), 2)
+        anon_rev = round(sum(float(i.total_amount) for i in anonymous_items), 2)
+
         total_customers = len(customer_metrics)
-        repeat_rate = (
-            round((repeat_cust_count / total_customers) * 100, 1)
-            if total_customers > 0
-            else 0.0
+        total_uninvoiced_all = total_uninvoiced_lines + len(anon_uninv_items)
+        repeat_rate: Optional[float]
+        repeat_rate_unavailable_reason: Optional[str]
+        if eligible_buyers > 0:
+            repeat_rate = round((repeat_cust_count / eligible_buyers) * 100, 1)
+            repeat_rate_unavailable_reason = None
+        elif total_customers > 0 and total_uninvoiced_lines > 0:
+            repeat_rate = None
+            repeat_rate_unavailable_reason = "insufficient_order_identity"
+        else:
+            repeat_rate = None
+            repeat_rate_unavailable_reason = "no_eligible_identified_buyers"
+
+        order_identity_warning: Optional[str] = None
+        if total_uninvoiced_all > 0:
+            order_identity_warning = (
+                f"Order identity (invoice_id) is missing on {total_uninvoiced_all} row(s); "
+                "line items are not treated as separate orders or repeat purchases. "
+                "All valid rows remain included in total revenue."
+            )
+
+        # When invoice_id is present on all identified customer rows, AOV uses distinct invoices cleanly
+        overall_invoice_aov = (
+            round(total_invoiced_rev / total_distinct_invoices, 2)
+            if total_distinct_invoices > 0
+            else None
         )
-        total_revenue = sum(m["total_revenue"] for m in customer_metrics)
-        total_orders = sum(m["total_orders"] for m in customer_metrics)
-        overall_aov = (
-            round(total_revenue / total_orders, 2) if total_orders > 0 else 0.0
-        )
-        frequency = (
-            round(total_orders / total_customers, 2) if total_customers > 0 else 0.0
+        overall_avg_line = (
+            round(all_rev / all_lines_count, 2) if all_lines_count > 0 else 0.0
         )
 
-        # Sort top customers descending by revenue
+        total_identified_orders = sum(m["total_orders"] for m in customer_metrics)
+        if total_distinct_invoices > 0 and total_uninvoiced_lines == 0:
+            overall_basis = "distinct_invoices"
+            overall_aov = overall_invoice_aov or 0.0
+        elif total_distinct_invoices > 0:
+            overall_basis = "mixed"
+            overall_aov = (
+                overall_invoice_aov
+                if overall_invoice_aov is not None
+                else overall_avg_line
+            )
+        elif total_customers > 0 and total_uninvoiced_lines > 0:
+            overall_basis = "line_rows_no_invoice_id"
+            overall_aov = overall_avg_line
+        else:
+            overall_basis = (
+                "distinct_invoices" if anon_inv_keys and not anon_uninv_items else "line_rows_no_invoice_id"
+            )
+            overall_aov = (
+                round(anon_rev / len(anon_inv_keys), 2)
+                if anon_inv_keys and not anon_uninv_items
+                else overall_avg_line
+            )
+
+        frequency = (
+            round(total_identified_orders / eligible_buyers, 2) if eligible_buyers > 0 else 0.0
+        )
+
         top_by_rev = sorted(
             customer_metrics, key=lambda x: x["total_revenue"], reverse=True
         )[:20]
-        # Sort declining descending by lost revenue potential
         declining_sorted = sorted(
             declining_customers, key=lambda x: x["total_revenue"], reverse=True
         )[:20]
 
         return {
             "total_customers": total_customers,
+            "eligible_buyers": eligible_buyers,
             "new_customers": new_cust_count,
             "repeat_customers": repeat_cust_count,
             "repeat_rate_pct": repeat_rate,
+            "repeat_rate_unavailable_reason": repeat_rate_unavailable_reason,
+            "order_identity_warning": order_identity_warning,
+            "total_revenue": round(all_rev, 2),
             "average_order_value": overall_aov,
             "purchase_frequency": frequency,
+            "distinct_invoices": total_distinct_invoices + len(anon_inv_keys),
+            "total_line_items": all_lines_count,
+            "total_units_sold": all_units,
+            "invoice_aov": overall_invoice_aov,
+            "average_line_value": overall_avg_line,
+            "uninvoiced_line_count": total_uninvoiced_all,
+            "uninvoiced_revenue": round(
+                total_uninvoiced_rev + sum(float(i.total_amount) for i in anon_uninv_items),
+                2,
+            ),
+            "anonymous_walkin_transactions": len(anonymous_items),
+            "anonymous_walkin_revenue": anon_rev,
+            "order_basis": overall_basis,
             "top_customers_by_revenue": top_by_rev,
             "declining_customers": declining_sorted,
             "history_span_days": history_span,
             "declining_threshold_days": 60,
             "dataset_reference_date": dataset_max_date.strftime("%Y-%m-%d"),
+            "period_start": dataset_min_date.strftime("%Y-%m-%d"),
+            "period_end": dataset_max_date.strftime("%Y-%m-%d"),
         }
 
     def get_product_insights(

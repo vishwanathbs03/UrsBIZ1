@@ -375,11 +375,15 @@ def _is_business_specific(prompt: str, context: Any) -> bool:
     if not text.strip():
         return False
 
-    # Possessive or first-person phrasing
+    # Match English possessive or first-person phrasing.
     if re.search(
         r"\b(my|our|me|us|i should|we should|should i|should we|can i|can we|could i|could we|how can i|how can we|how do i|how do we|how should i|how should we|i am|we are|help me|help us)\b",
         text,
     ):
+        return True
+
+    # Kannada possessive / first-person business cues.
+    if any(marker in text for marker in _KANNADA_BUSINESS_MARKERS):
         return True
 
     # Cross-check against the existing classifier — if the
@@ -411,15 +415,35 @@ def _is_business_specific(prompt: str, context: Any) -> bool:
     elif intent is not None:
         return True
 
+    # Explicit business entity IDs (e.g. "Explain rule rule_critical_inventory")
+    # always refer to the active business's own data, never a generic concept.
+    if _BUSINESS_ENTITY_ID_RE.search(text):
+        return True
+
     # Match against known context fields when available
     industry = getattr(context, "industry", None) if context is not None else None
     location = getattr(context, "location", None) if context is not None else None
     business_type = getattr(context, "business_type", None) if context is not None else None
-    for token in (industry, location, business_type):
-        if token and isinstance(token, str) and token.strip() and token.strip().lower() in text:
+    legal_name = getattr(context, "legal_name", None) if context is not None else None
+    trade_name = getattr(context, "trade_name", None) if context is not None else None
+    for token in (industry, location, business_type, legal_name, trade_name):
+        if (
+            token
+            and isinstance(token, str)
+            and token.strip()
+            and token.strip().lower() != "unknown"
+            and len(token.strip()) >= 3
+            and token.strip().lower() in text
+        ):
             return True
 
     return False
+
+
+_BUSINESS_ENTITY_ID_RE = re.compile(
+    r"\b(rule|rec|rep|action|score|inv|scheme)_[a-z0-9_]+\b",
+    re.IGNORECASE,
+)
 
 
 # Heuristic keywords that classify a prompt as "purely educational"
@@ -429,6 +453,32 @@ _EDUCATIONAL_OPENERS = (
     "explain", "define", "meaning of", "tell me about",
     "difference between", "how does", "how do",
     "compare ", "vs ", "versus", "introduction to",
+)
+_KANNADA_BUSINESS_MARKERS = (
+    "ನನ್ನ", "ನಮ್ಮ", "ನನಗೆ", "ನಮಗೆ", "ನಾವು", "ನಾನು",
+    "ನಮ್ಮ ವ್ಯವಹಾರ", "ನನ್ನ ವ್ಯವಹಾರ", "ನಮ್ಮ ಆದಾಯ", "ನನ್ನ ಆದಾಯ",
+)
+_KANNADA_EDUCATIONAL_MARKERS = (
+    "ಎಂದರೇನು", "ಅಂದರೆ ಏನು", "ಅರ್ಥವೇನು", "ಅರ್ಥ ಏನು",
+    "ವಿವರಿಸಿ", "ವ್ಯಾಖ್ಯಾನಿಸಿ", "ಪರಿಚಯಿಸಿ",
+)
+_AMBIGUOUS_DEICTIC_RE = re.compile(
+    r"\b("
+    r"how does (that|this|it)\b|"
+    r"what (is|are|was|were|about) (that|this|it|those|these)\b|"
+    r"what does (that|this|it) mean\b|"
+    r"explain (that|this|it)\b|"
+    r"tell me (more|about (that|this|it))\b|"
+    r"break (that|this|it) down\b|"
+    r"is (that|this|it) (good|bad|ok|okay|high|low|healthy|enough|safe)\b|"
+    r"check (that|this|it)\b|"
+    r"compare (that|this|those|these)\b"
+    r")",
+    re.IGNORECASE,
+)
+_BARE_AMBIGUOUS_QUERY_RE = re.compile(
+    r"^\s*(revenue|sales|cash|balance|profit|margin|status|invoices?|obligations?|figures?|numbers?|report|summary|that|this|it)\s*\??\s*$",
+    re.IGNORECASE,
 )
 # Topics that are always non-business — used to detect
 # educational prompts that are NOT about the user's MSME.
@@ -446,31 +496,17 @@ def is_purely_educational(prompt: str) -> bool:
     """True when the prompt asks a concept-level question.
 
     The check is permissive: it returns True only when the prompt
-    opens with an explainer opener AND is not business-specific.
-
-    A prompt is "business-specific" only when it uses a
-    possessive / first-person marker OR a directive marker
-    ("should I", "recommend"). The mere presence of a business
-    topic (e.g. "marketing", "GST", "working capital") does NOT
-    flip an educational prompt to business-specific — the
-    assistant should still be able to define the term.
-
-    Edge cases handled:
-
-      * "What is working capital?" — True (concept question, no
-        business-specific markers).
-      * "What is my working capital gap?" — False (possessive).
-      * "What is a marketing funnel?" — True.
-      * "What is the best marketing funnel for my business?" —
-        False (possessive "my").
-      * "Should I hire five employees?" — False (directive).
-      * "" or None — False.
-      * "Explain the difference between marketing and
-        advertising." — True (no possessive / directive).
-      * "Define GST." — True.
+    opens with an explainer opener (or carries a Kannada concept-
+    definition marker) AND is not business-specific or deictically
+    ambiguous.
     """
     text = (prompt or "").lower().strip()
     if not text:
+        return False
+
+    # Kannada possessive / first-person cues flip the prompt to
+    # business-specific even when paired with a definition marker.
+    if any(marker in text for marker in _KANNADA_BUSINESS_MARKERS):
         return False
 
     # An imperative / directive phrase flips the prompt to
@@ -486,8 +522,21 @@ def is_purely_educational(prompt: str) -> bool:
     if re.search(r"\b(my|our|i should|we should|i am|we are)\b", text):
         return False
 
-    # Must start with an educational opener
-    if not any(text.startswith(opener) for opener in _EDUCATIONAL_OPENERS):
+    # References to specific business entity IDs (e.g. rule_*, rec_*, rep_*)
+    # are business-specific, not standalone general definitions.
+    if _BUSINESS_ENTITY_ID_RE.search(text):
+        return False
+
+    # Ambiguous deictic follow-ups ("How does that look?", "What is that?")
+    # require clarification rather than being treated as a standalone definition.
+    if _AMBIGUOUS_DEICTIC_RE.search(text):
+        return False
+
+    # Must start with an English educational opener or contain a
+    # Kannada educational definition marker.
+    has_edu_opener = any(text.startswith(opener) for opener in _EDUCATIONAL_OPENERS)
+    has_kn_edu = any(marker in text for marker in _KANNADA_EDUCATIONAL_MARKERS)
+    if not (has_edu_opener or has_kn_edu):
         return False
 
     # If the prompt references a clearly non-business subject,
@@ -495,10 +544,46 @@ def is_purely_educational(prompt: str) -> bool:
     if any(s in text for s in _NON_BUSINESS_SUBJECTS):
         return True
 
-    # Default: a prompt that opens with an educational opener
-    # and lacks any business-specific marker is purely
-    # educational. This is the "What is working capital?" case.
+    # Default: a prompt that opens with an educational opener (or
+    # asks a standalone Kannada definition) and lacks any
+    # business-specific marker is purely educational.
     return True
+
+
+def needs_context_clarification(prompt: str, context: Any = None) -> bool:
+    """True when a prompt is ambiguous and should clarify before reading private records."""
+    text = (prompt or "").strip()
+    if not text:
+        return False
+    lower = text.lower()
+    if is_purely_educational(text):
+        return False
+    # Do not suppress explicit business questions or named-business requests.
+    scrubbed = re.sub(r"\btell me\b", "", lower)
+    if re.search(
+        r"\b(my|our|us|i should|we should|should i|should we|can i|can we|could i|could we|i am|we are|help me|help us)\b",
+        scrubbed,
+    ):
+        return False
+    if any(marker in lower for marker in _KANNADA_BUSINESS_MARKERS):
+        return False
+    if context is not None:
+        for attr in ("legal_name", "trade_name"):
+            token = getattr(context, attr, None)
+            if (
+                token
+                and isinstance(token, str)
+                and token.strip()
+                and token.strip().lower() != "unknown"
+                and len(token.strip()) >= 3
+                and token.strip().lower() in lower
+            ):
+                return False
+    if _AMBIGUOUS_DEICTIC_RE.search(lower):
+        return True
+    if _BARE_AMBIGUOUS_QUERY_RE.match(lower):
+        return True
+    return False
 
 
 def _detect_complexity(prompt: str, topic: Topic) -> Complexity:

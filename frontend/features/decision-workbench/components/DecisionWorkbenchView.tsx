@@ -253,8 +253,14 @@ export function DecisionWorkbenchView() {
                     </div>
                   )}
 
-                  <div className="mt-4 flex items-center justify-between text-xs text-muted-foreground pt-3 border-t border-border/40">
-                    <span>Baseline Revenue: ₹{Number(d.baseline_snapshot?.annual_revenue_inr || 0).toLocaleString("en-IN")}</span>
+                  <div className="mt-4 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground pt-3 border-t border-border/40">
+                    <span>
+                      {d.baseline_snapshot?.observed_revenue_inr !== undefined && d.baseline_snapshot?.observed_revenue_inr !== null
+                        ? `Observed Revenue: ₹${Number(d.baseline_snapshot.observed_revenue_inr).toLocaleString("en-IN")} (${String(d.baseline_snapshot.observation_period || "Uploaded period")})`
+                        : d.baseline_snapshot?.annual_revenue_inr !== undefined && d.baseline_snapshot?.annual_revenue_inr !== null
+                        ? `Declared Turnover: ₹${Number(d.baseline_snapshot.annual_revenue_inr).toLocaleString("en-IN")}`
+                        : "Baseline Revenue: Unavailable"}
+                    </span>
                     <span>Review Status: <strong className="text-foreground">{d.review_status}</strong></span>
                   </div>
                 </div>
@@ -342,55 +348,85 @@ export function DecisionWorkbenchView() {
           {evaluation && !evaluating && (
             <div className="space-y-8 animate-in fade-in-50 duration-300">
               {/* Baseline Summary Strip */}
-              <div className="rounded-xl border border-border/80 bg-muted/40 p-5">
-                <div className="text-xs font-bold text-muted-foreground uppercase tracking-wider flex items-center justify-between pb-3 border-b border-border/40">
+              <div className="rounded-xl border border-border/80 bg-muted/40 p-5 space-y-3">
+                <div className="text-xs font-bold text-muted-foreground uppercase tracking-wider flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-border/40">
                   <span className="flex items-center gap-1.5">
                     <Database className="h-3.5 w-3.5 text-primary" />
-                    Verified Business Baseline
+                    Verified Business Baseline ({String(evaluation.baseline_snapshot.observation_period || "N/A")})
                   </span>
                   <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 px-2 py-0.5 rounded">
                     <CheckCircle2 className="h-3 w-3" />
                     {evaluation.data_freshness}
                   </span>
                 </div>
-                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-4 pt-3 text-sm">
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-4 pt-1 text-sm">
                   <div>
-                    <span className="text-xs text-muted-foreground block">Revenue</span>
+                    <span className="text-xs text-muted-foreground block">
+                      {evaluation.baseline_snapshot.observed_revenue_inr !== null &&
+                      evaluation.baseline_snapshot.observed_revenue_inr !== undefined
+                        ? "Observed Period Rev"
+                        : "Declared Turnover"}
+                    </span>
                     <strong className="text-foreground">
-                      ₹{Number(evaluation.baseline_snapshot.annual_revenue_inr || 0).toLocaleString("en-IN")}
+                      {evaluation.baseline_snapshot.observed_revenue_inr !== null &&
+                      evaluation.baseline_snapshot.observed_revenue_inr !== undefined
+                        ? `₹${Number(evaluation.baseline_snapshot.observed_revenue_inr).toLocaleString("en-IN")}`
+                        : evaluation.baseline_snapshot.declared_annual_revenue_inr !== null &&
+                          evaluation.baseline_snapshot.declared_annual_revenue_inr !== undefined
+                        ? `₹${Number(evaluation.baseline_snapshot.declared_annual_revenue_inr).toLocaleString("en-IN")}`
+                        : "Unavailable"}
                     </strong>
                   </div>
                   <div>
                     <span className="text-xs text-muted-foreground block">Avg Order Value</span>
                     <strong className="text-foreground">
-                      ₹{Number(evaluation.baseline_snapshot.average_order_value_inr || 0).toLocaleString("en-IN")}
+                      {evaluation.baseline_snapshot.average_order_value_inr !== null &&
+                      evaluation.baseline_snapshot.average_order_value_inr !== undefined
+                        ? `₹${Number(evaluation.baseline_snapshot.average_order_value_inr).toLocaleString("en-IN")}`
+                        : "Unavailable"}
                     </strong>
                   </div>
                   <div>
-                    <span className="text-xs text-muted-foreground block">Orders Sampled</span>
+                    <span className="text-xs text-muted-foreground block">Top Buyer Share</span>
                     <strong className="text-foreground">
-                      {evaluation.baseline_snapshot.total_orders ?? 0}
+                      {evaluation.baseline_snapshot.top_customer_concentration_pct !== null &&
+                      evaluation.baseline_snapshot.top_customer_concentration_pct !== undefined
+                        ? `${evaluation.baseline_snapshot.top_customer_concentration_pct}%`
+                        : "Unavailable"}
                     </strong>
                   </div>
                   <div>
                     <span className="text-xs text-muted-foreground block">Repeat Rate</span>
                     <strong className="text-foreground">
-                      {evaluation.baseline_snapshot.repeat_customer_rate_pct ?? 0}%
+                      {evaluation.baseline_snapshot.repeat_customer_rate_pct !== null &&
+                      evaluation.baseline_snapshot.repeat_customer_rate_pct !== undefined
+                        ? `${evaluation.baseline_snapshot.repeat_customer_rate_pct}%`
+                        : "Unavailable"}
                     </strong>
                   </div>
                   <div>
                     <span className="text-xs text-muted-foreground block">Top Product</span>
                     <strong className="text-foreground truncate block">
-                      {String(evaluation.baseline_snapshot.top_product_name || "N/A")}
+                      {String(evaluation.baseline_snapshot.top_product_name || "Unavailable")}
                     </strong>
                   </div>
                   <div>
                     <span className="text-xs text-muted-foreground block">Health Score</span>
                     <strong className="text-foreground">
-                      {evaluation.baseline_snapshot.overall_health_score ?? 0}/100
+                      {evaluation.baseline_snapshot.overall_health_score !== null &&
+                      evaluation.baseline_snapshot.overall_health_score !== undefined
+                        ? `${evaluation.baseline_snapshot.overall_health_score}/100`
+                        : "Unavailable"}
                     </strong>
                   </div>
                 </div>
+                {Array.isArray(evaluation.baseline_snapshot.qualified_missing_fields) &&
+                  evaluation.baseline_snapshot.qualified_missing_fields.length > 0 && (
+                    <div className="pt-2 border-t border-border/40 text-xs text-amber-600 dark:text-amber-400">
+                      Missing / Degraded Inputs:{" "}
+                      {(evaluation.baseline_snapshot.qualified_missing_fields as string[]).join(" • ")}
+                    </div>
+                  )}
               </div>
 
               {/* AI Executive Summary */}

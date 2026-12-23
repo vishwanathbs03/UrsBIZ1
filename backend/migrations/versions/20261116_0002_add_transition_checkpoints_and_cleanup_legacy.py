@@ -30,7 +30,7 @@ def upgrade() -> None:
     # 1. Create audit_transition_checkpoints table
     op.create_table(
         "audit_transition_checkpoints",
-        sa.Column("id", sa.BigInteger(), primary_key=True, autoincrement=True),
+        sa.Column("id", sa.BigInteger().with_variant(sa.Integer(), "sqlite"), primary_key=True, autoincrement=True),
         sa.Column(
             "business_id",
             sa.Integer(),
@@ -79,46 +79,49 @@ def upgrade() -> None:
 
     # 2. Drop obsolete legacy HMAC procedure in PostgreSQL
     # Signature: record_allocation_reversal(integer, bigint, numeric, varchar, integer, varchar, varchar, timestamptz, varchar)
-    op.execute(
-        "DROP FUNCTION IF EXISTS public.record_allocation_reversal("
-        "INTEGER, BIGINT, NUMERIC, VARCHAR, INTEGER, VARCHAR, VARCHAR, TIMESTAMP WITH TIME ZONE, VARCHAR"
-        ");"
-    )
+    bind = op.get_bind()
+    if bind.dialect.name == "postgresql":
+        op.execute(
+            "DROP FUNCTION IF EXISTS public.record_allocation_reversal("
+            "INTEGER, BIGINT, NUMERIC, VARCHAR, INTEGER, VARCHAR, VARCHAR, TIMESTAMP WITH TIME ZONE, VARCHAR"
+            ");"
+        )
 
-    # 3. Ownership and permission hardening for PostgreSQL
-    op.execute(
-        """
-        DO $$
-        BEGIN
-            IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'ursbiz_audit_admin') THEN
-                ALTER TABLE public.audit_transition_checkpoints OWNER TO ursbiz_audit_admin;
-                GRANT USAGE, SELECT ON SEQUENCE public.audit_transition_checkpoints_id_seq TO ursbiz_audit_admin;
-            END IF;
+        # 3. Ownership and permission hardening for PostgreSQL
+        op.execute(
+            """
+            DO $$
+            BEGIN
+                IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'ursbiz_audit_admin') THEN
+                    ALTER TABLE public.audit_transition_checkpoints OWNER TO ursbiz_audit_admin;
+                    GRANT USAGE, SELECT ON SEQUENCE public.audit_transition_checkpoints_id_seq TO ursbiz_audit_admin;
+                END IF;
 
-            IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'ursbiz_app') THEN
-                REVOKE ALL ON public.audit_transition_checkpoints FROM PUBLIC, ursbiz_app;
-                GRANT SELECT ON public.audit_transition_checkpoints TO ursbiz_app;
-            END IF;
+                IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'ursbiz_app') THEN
+                    REVOKE ALL ON public.audit_transition_checkpoints FROM PUBLIC, ursbiz_app;
+                    GRANT SELECT ON public.audit_transition_checkpoints TO ursbiz_app;
+                END IF;
 
-            IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'ursbiz_kms_worker') THEN
-                REVOKE ALL ON public.audit_transition_checkpoints FROM ursbiz_kms_worker;
-                GRANT SELECT, INSERT ON public.audit_transition_checkpoints TO ursbiz_kms_worker;
-                GRANT USAGE, SELECT ON SEQUENCE public.audit_transition_checkpoints_id_seq TO ursbiz_kms_worker;
-                GRANT SELECT ON public.business_members TO ursbiz_kms_worker;
-                GRANT SELECT, INSERT, UPDATE ON public.business_audit_chains TO ursbiz_kms_worker;
-                GRANT SELECT ON public.ar_allocation_reversals TO ursbiz_kms_worker;
-                GRANT SELECT ON public.vendor_allocation_reversals TO ursbiz_kms_worker;
-                GRANT SELECT ON public.audit_signing_public_keys TO ursbiz_kms_worker;
-            END IF;
-        END $$;
-        """
-    )
+                IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'ursbiz_kms_worker') THEN
+                    REVOKE ALL ON public.audit_transition_checkpoints FROM ursbiz_kms_worker;
+                    GRANT SELECT, INSERT ON public.audit_transition_checkpoints TO ursbiz_kms_worker;
+                    GRANT USAGE, SELECT ON SEQUENCE public.audit_transition_checkpoints_id_seq TO ursbiz_kms_worker;
+                    GRANT SELECT ON public.business_members TO ursbiz_kms_worker;
+                    GRANT SELECT, INSERT, UPDATE ON public.business_audit_chains TO ursbiz_kms_worker;
+                    GRANT SELECT ON public.ar_allocation_reversals TO ursbiz_kms_worker;
+                    GRANT SELECT ON public.vendor_allocation_reversals TO ursbiz_kms_worker;
+                    GRANT SELECT ON public.audit_signing_public_keys TO ursbiz_kms_worker;
+                END IF;
+            END $$;
+            """
+        )
 
 
 def downgrade() -> None:
     # 1. Immutability Guard: Refuse destructive downgrade if authoritative records exist
     bind = op.get_bind()
-    count_res = bind.execute(sa.text("SELECT COUNT(*) FROM public.audit_transition_checkpoints"))
+    schema_prefix = "public." if bind.dialect.name == "postgresql" else ""
+    count_res = bind.execute(sa.text(f"SELECT COUNT(*) FROM {schema_prefix}audit_transition_checkpoints"))
     count = count_res.scalar()
     if count and count > 0:
         raise RuntimeError(

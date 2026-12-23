@@ -224,7 +224,10 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
 
 
 def _is_upload_path(path: str) -> bool:
-    return any(hint in path for hint in _UPLOAD_PATH_HINTS)
+    # Cash preview and comparison have their own bounded file readers.
+    return path.rstrip("/") in {"/api/v1/finance/imports/preview", "/api/v1/finance/trust/compare"} or any(
+        hint in path for hint in _UPLOAD_PATH_HINTS
+    )
 
 
 def _content_length(request: Request) -> int:

@@ -28,7 +28,7 @@ def upgrade() -> None:
     # 1. Create vendor_bills table
     op.create_table(
         "vendor_bills",
-        sa.Column("id", sa.BigInteger(), primary_key=True, autoincrement=True),
+        sa.Column("id", sa.BigInteger().with_variant(sa.Integer(), "sqlite"), primary_key=True, autoincrement=True),
         sa.Column(
             "business_id",
             sa.Integer(),
@@ -69,7 +69,7 @@ def upgrade() -> None:
     # 2. Create vendor_bill_lines table
     op.create_table(
         "vendor_bill_lines",
-        sa.Column("id", sa.BigInteger(), primary_key=True, autoincrement=True),
+        sa.Column("id", sa.BigInteger().with_variant(sa.Integer(), "sqlite"), primary_key=True, autoincrement=True),
         sa.Column(
             "business_id",
             sa.Integer(),
@@ -104,7 +104,7 @@ def upgrade() -> None:
     # 3. Create vendor_payments table
     op.create_table(
         "vendor_payments",
-        sa.Column("id", sa.BigInteger(), primary_key=True, autoincrement=True),
+        sa.Column("id", sa.BigInteger().with_variant(sa.Integer(), "sqlite"), primary_key=True, autoincrement=True),
         sa.Column(
             "business_id",
             sa.Integer(),
@@ -140,7 +140,7 @@ def upgrade() -> None:
     # 4. Create vendor_payment_allocations table
     op.create_table(
         "vendor_payment_allocations",
-        sa.Column("id", sa.BigInteger(), primary_key=True, autoincrement=True),
+        sa.Column("id", sa.BigInteger().with_variant(sa.Integer(), "sqlite"), primary_key=True, autoincrement=True),
         sa.Column(
             "business_id",
             sa.Integer(),

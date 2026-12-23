@@ -6,7 +6,7 @@
 #   deployment/scripts/build.sh              # build everything
 #   deployment/scripts/build.sh backend      # build one service
 #
-# Tags default to <service>:dev. Override with TAG=1.2.3 to bake a
+# Tags default to ursbiz/<service>:dev. Override with TAG=1.2.3 to bake a
 # versioned tag. The script forwards --no-cache when BUILD_NO_CACHE=1.
 # =============================================================================
 
@@ -14,8 +14,6 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
-COMPOSE_FILE="${ROOT_DIR}/docker-compose.yml"
-PROD_FILE="${ROOT_DIR}/docker-compose.prod.yml"
 
 TAG="${TAG:-dev}"
 TARGETS=("$@")
@@ -37,7 +35,7 @@ for svc in "${TARGETS[@]}"; do
             docker build \
                 ${NO_CACHE_FLAG[@]:+"${NO_CACHE_FLAG[@]}"} \
                 -f "${ROOT_DIR}/${svc}/Dockerfile" \
-                -t "atlas-ai/${svc}:${TAG}" \
+                -t "ursbiz/${svc}:${TAG}" \
                 "${ROOT_DIR}/${svc}"
             ;;
         *)

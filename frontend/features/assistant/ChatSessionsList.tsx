@@ -24,6 +24,9 @@ interface ChatSessionsListProps {
   onNew: () => void;
   /** Active session id (highlighted). */
   activeSessionId: number | null;
+  /** Scoped active business id; changing it clears stale rows and reloads. */
+  businessScopeKey?: number | null;
+  revision?: number;
   /** Optional className passthrough. */
   className?: string;
 }
@@ -32,6 +35,8 @@ export function ChatSessionsList({
   onResume,
   onNew,
   activeSessionId,
+  businessScopeKey = null,
+  revision = 0,
   className,
 }: ChatSessionsListProps) {
   const [sessions, setSessions] = useState<ChatSessionSummary[]>([]);
@@ -40,22 +45,32 @@ export function ChatSessionsList({
   const [searchQuery, setSearchQuery] = useState("");
   const { t } = useLanguage();
 
-  const refresh = async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const items = await chatService.listSessions();
-      setSessions(items);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not load sessions.");
-    } finally {
-      setLoading(false);
-    }
-  };
+  useEffect(() => {
+    setSessions([]);
+    setSearchQuery("");
+  }, [businessScopeKey]);
 
   useEffect(() => {
-    void refresh();
-  }, []);
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+    void chatService
+      .listSessions()
+      .then((items) => {
+        if (!cancelled) setSessions(items);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : "Could not load sessions.");
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [businessScopeKey, revision]);
 
   const handleDelete = async (e: React.MouseEvent, sessionId: number) => {
     e.stopPropagation();
@@ -84,23 +99,23 @@ export function ChatSessionsList({
       )}
     >
       {/* Header & New Chat Button */}
-      <div className="flex items-center justify-between pb-3">
-        <div className="flex items-center gap-2">
-          <div className="flex size-6 items-center justify-center rounded-lg bg-primary/10 text-primary">
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-3">
+        <div className="flex min-w-0 items-center gap-2">
+          <div className="flex size-6 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
             <MessageSquare className="size-3.5" aria-hidden="true" />
           </div>
-          <span className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
-            {t("assistant.newChat")}
+          <span className="truncate text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
+            Chats
           </span>
         </div>
         <Button
           type="button"
           size="sm"
           onClick={onNew}
-          className="h-7 gap-1 rounded-lg px-2.5 text-xs font-semibold shadow-xs"
+          className="h-7 shrink-0 gap-1 rounded-lg px-2.5 text-xs font-semibold shadow-xs"
         >
           <Plus className="size-3.5" aria-hidden="true" />
-          <span>{t("assistant.newChat")}</span>
+          <span>New</span>
         </Button>
       </div>
 
@@ -175,8 +190,8 @@ export function ChatSessionsList({
                 <button
                   type="button"
                   onClick={(e) => handleDelete(e, session.id)}
-                  aria-label="Delete chat"
-                  className="opacity-0 group-hover:opacity-100 p-1 text-muted-foreground/60 hover:text-destructive transition-opacity"
+                  aria-label={`Delete chat ${session.title || "Untitled conversation"}`}
+                  className="rounded p-1 text-muted-foreground/70 opacity-70 transition-opacity hover:text-destructive focus-visible:opacity-100 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-primary group-hover:opacity-100 group-focus-within:opacity-100 sm:opacity-0"
                 >
                   <Trash2 className="size-3" />
                 </button>

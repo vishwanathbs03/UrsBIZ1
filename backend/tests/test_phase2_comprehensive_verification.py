@@ -292,7 +292,7 @@ def test_gate2_migration_safety_foreign_keys_and_orphan_prevention(test_db):
     test_db.rollback()
 
 
-def test_gate2_migration_downgrade_failure_with_multiple_businesses():
+def test_gate2_migration_downgrade_failure_with_multiple_businesses(tmp_path):
     """GATE 2 Part B: Critical Alembic Migration Downgrade Safety.
 
     Tests the exact situation:
@@ -307,9 +307,9 @@ def test_gate2_migration_downgrade_failure_with_multiple_businesses():
     3. Confirms that no automated downgrade can safely re-apply UNIQUE(owner_id)
        without administrative deduplication or data loss.
     """
-    db_file = os.path.abspath("test_downgrade_gate2.db")
-    if os.path.exists(db_file):
-        os.remove(db_file)
+    from pathlib import Path
+    backend_dir = Path(__file__).resolve().parents[1]
+    db_file = str(tmp_path / "test_downgrade_gate2.db")
 
     db_url = f"sqlite:///{db_file.replace(os.sep, '/')}"
     old_db_url = os.environ.get("DATABASE_URL")
@@ -318,8 +318,8 @@ def test_gate2_migration_downgrade_failure_with_multiple_businesses():
     from app.config.settings import get_settings
     get_settings.cache_clear()
 
-    cfg = Config("backend/migrations.ini")
-    cfg.set_main_option("script_location", os.path.abspath("backend/migrations"))
+    cfg = Config(str(backend_dir / "migrations.ini"))
+    cfg.set_main_option("script_location", str(backend_dir / "migrations"))
     cfg.set_main_option("sqlalchemy.url", f"sqlite:///{db_file}")
 
     try:

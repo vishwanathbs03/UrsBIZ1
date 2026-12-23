@@ -90,7 +90,7 @@ test.describe("H7.8C — Hybrid AI mode (chat trust + grounding)", () => {
     });
   });
 
-  test("Grounded-mode path — real provider (fail-not-skip when gated)", async ({
+  test("Grounded-mode path — real provider @live-ai (fail-not-skip when gated)", async ({
     page,
     demoLogin,
   }) => {

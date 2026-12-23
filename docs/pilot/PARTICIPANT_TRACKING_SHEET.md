@@ -45,38 +45,17 @@ The **Participant Tracking Sheet** is the central operational record used by the
 
 ---
 
-## 3. Cohort Tracking Table (Blank Operational Template)
+## 3. Cohort Tracking Table (Blank Synthetic Template — Isolated Dev Copy)
 
-*Note: In compliance with strict engineering ethics, no simulated or fabricated data is inserted below. Actual participant information is populated as businesses sign the consent form.*
+*Note: Real participant rows are excluded from this isolated development working copy. Actual private logs are stored outside Git per Stage 03 / Stage 15.*
 
 | Participant ID | Sector / Tier | Consent Date | Onboarded? | Ingested Rows | Quality % | W1 Check | W2 Check | W3 Check | Exit Survey | Status | Coordinator |
 | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| MSME-PILOT-001 | Packaged Foods / Micro | 2026-11-01 | [x] Yes | 135 | 97.8%* | [x] 2026-05-07 | [x] 2026-05-14 | [x] 2026-05-15 | [Scheduled] | Active | Lead Pilot Coordinator |
-| MSME-PILOT-002 | Apparel & Textiles / Small | 2026-05-08 | [x] Yes | 145 | 97.3%* | [x] 2026-05-14 | [x] 2026-05-15 | [Scheduled] | [Scheduled] | Active | Lead Pilot Coordinator |
-| MSME-PILOT-003 | *Candidate Screening* | — | [ ] No | — | — | [ ] | [ ] | [ ] | [ ] | Pipeline | Assigned Lead |
-| MSME-PILOT-004 | *Pending* | — | [ ] No | — | — | [ ] | [ ] | [ ] | [ ] | Pipeline | Assigned Lead |
-| MSME-PILOT-005 | *Pending* | — | [ ] No | — | — | [ ] | [ ] | [ ] | [ ] | Pipeline | Assigned Lead |
-
-*\*Note on Cumulative Ingestion Quality & Dual-Basis Revenue (as of 2026-05-15 Cutoff):*
-- *Participant 1 (MSME-PILOT-001): 135 valid rows in DB / 138 submitted (97.8% quality; 3 rejected, 2 audit duplicates preserved). Gross revenue: ₹300,950.00 (1,173 units); Duplicate-excluded analytical revenue: ₹297,530.00 (1,154 units).*
-- *Participant 2 (MSME-PILOT-002): 145 valid rows in DB / 149 submitted (97.3% quality; 4 rejected, 2 audit duplicates preserved). Gross revenue: ₹886,840.00 (968 units); Duplicate-excluded analytical revenue: ₹858,340.00 (940 units).*
-- *Pooled Cohort Total: 280 valid rows in DB / 287 submitted (97.6% quality; 7 rejected, 4 audit duplicates preserved, 276 analytical transactions). Gross revenue: ₹1,187,790.00; Duplicate-excluded analytical revenue: ₹1,155,870.00.*
-
-*\*Standard Duplicate Handling Definition: Duplicate rows are identified and preserved for audit with a duplicate flag, but excluded from analytical calculations.*
-
-*\*Standard Observation Window Convention: Observation windows are explicitly reported as inclusive calendar days (with elapsed days noted): Participant 1 spans 196 inclusive calendar days (195 elapsed days: 2025-11-01 to 2026-05-15); Participant 2 spans 196 inclusive calendar days (195 elapsed days: 2025-11-01 to 2026-05-15).*
-
-*\*Completed 14-Day Outcome Evaluation (Participant 1): Formal 14-day symmetric window for Green Valley Priority Service (Action date: 2026-05-02). Pre-window (Apr 18 – May 1): ₹860.00 (2 orders, 6 units). Post-window (May 2 – May 15): ₹18,000.00 (5 orders, 55 units). Net delta: +₹17,140.00. Causal status: Correlation observed. The priority protocol was reported as implemented and sales coincided with it; fulfillment performance remains unverified in the absence of logistics dispatch/delivery logs.*
-
-*\*Time-Window Separation & Post-Onboarding Movement (Participant 2): Onboarded May 8, 2026. May 1–15 sales file (12 orders, ₹92,040.00 analytical) partitioned into: (1) Pre-onboarding May 1–7: 5 orders, 49 units, ₹46,290.00 (routine baseline sales prior to onboarding); (2) Genuine post-onboarding May 8–15: 7 orders, 46 units, ₹45,750.00 (Chennai Garment Mart: ₹23,750; Coimbatore Wholesalers: ₹12,500; Salem Fashion Hub trial account: ₹6,250; Showroom: ₹3,250). Post-onboarding window is preliminary (8 days); top-2 customer concentration remains acute at 83.39% analytical share.*
-
-*\*Health-Score Provenance Note: Evaluated as Original Baseline Scores established on baseline profile context and initial gross baseline ingestion. Concentration penalties (-15 pts) apply identically across gross (83.89%) and duplicate-excluded (83.29%) bases (>80% exposure tier), preserving baseline scores of 68.5 (P1) and 64.2 (P2).*
-
-*\*24-Hour Engineering KPI Clarification: Measures defect resolution time by the software engineering team from bug report to verified test merge on main (DEF-001 to DEF-004: MTTR = 17.0h, Median = 17.25h, 100% compliant with <24h SLA; external audit pending). Does not measure MSME participant turnaround time.*
-
-*\*Population Generalizability Disclaimer: The 97.6% pooled data ingestion fidelity (280 / 287 rows) is derived from a controlled 2-participant pilot and cannot be generalized to the broader MSME population without coordinator assistance.*
-
-*\*Participant 3 Governance: Candidate screening and preliminary conversations permitted; formal onboarding and data ingestion paused pending longitudinal evidence from P1 and P2.*
+| SYNTH-PILOT-001 | *[Synthetic / Pending]* | — | [ ] No | — | — | [ ] | [ ] | [ ] | [ ] | Pending | Pilot Coordinator |
+| SYNTH-PILOT-002 | *[Synthetic / Pending]* | — | [ ] No | — | — | [ ] | [ ] | [ ] | [ ] | Pending | Pilot Coordinator |
+| SYNTH-PILOT-003 | *[Synthetic / Pending]* | — | [ ] No | — | — | [ ] | [ ] | [ ] | [ ] | Pending | Pilot Coordinator |
+| SYNTH-PILOT-004 | *[Synthetic / Pending]* | — | [ ] No | — | — | [ ] | [ ] | [ ] | [ ] | Pending | Pilot Coordinator |
+| SYNTH-PILOT-005 | *[Synthetic / Pending]* | — | [ ] No | — | — | [ ] | [ ] | [ ] | [ ] | Pending | Pilot Coordinator |
 
 ---
 

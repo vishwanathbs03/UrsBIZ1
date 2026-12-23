@@ -248,37 +248,45 @@ def upgrade() -> None:
         FOR EACH ROW EXECUTE FUNCTION trg_prevent_business_approval_audits_modification();
         """)
 
+    _batch_naming = {
+        "pk": "pk_%(table_name)s",
+        "fk": "fk_%(table_name)s_%(column_0_name)s_%(referred_table_name)s",
+        "uq": "uq_%(table_name)s_%(column_0_name)s",
+        "ck": "ck_%(table_name)s_%(constraint_name)s",
+        "ix": "ix_%(table_name)s_%(column_0_name)s",
+    }
+
     # 6. Add user_id to recommendation_lifecycle
-    with op.batch_alter_table("recommendation_lifecycle") as batch_op:
+    with op.batch_alter_table("recommendation_lifecycle", naming_convention=_batch_naming) as batch_op:
         batch_op.add_column(
             sa.Column(
                 "user_id",
                 sa.Integer(),
-                sa.ForeignKey("users.id", ondelete="SET NULL"),
+                sa.ForeignKey("users.id", name="fk_recommendation_lifecycle_user_id", ondelete="SET NULL"),
                 nullable=True,
             )
         )
         batch_op.create_index("ix_recommendation_lifecycle_user_id", ["user_id"], unique=False)
 
     # 7. Add business_id to chat_sessions
-    with op.batch_alter_table("chat_sessions") as batch_op:
+    with op.batch_alter_table("chat_sessions", naming_convention=_batch_naming) as batch_op:
         batch_op.add_column(
             sa.Column(
                 "business_id",
                 sa.Integer(),
-                sa.ForeignKey("businesses.id", ondelete="CASCADE"),
+                sa.ForeignKey("businesses.id", name="fk_chat_sessions_business_id", ondelete="CASCADE"),
                 nullable=True,
             )
         )
         batch_op.create_index("ix_chat_sessions_business_id", ["business_id"], unique=False)
 
     # 8. Add user_id to chat_messages
-    with op.batch_alter_table("chat_messages") as batch_op:
+    with op.batch_alter_table("chat_messages", naming_convention=_batch_naming) as batch_op:
         batch_op.add_column(
             sa.Column(
                 "user_id",
                 sa.Integer(),
-                sa.ForeignKey("users.id", ondelete="SET NULL"),
+                sa.ForeignKey("users.id", name="fk_chat_messages_user_id", ondelete="SET NULL"),
                 nullable=True,
             )
         )
@@ -288,16 +296,23 @@ def upgrade() -> None:
 def downgrade() -> None:
     bind = op.get_bind()
     dialect = bind.dialect.name
+    _batch_naming = {
+        "pk": "pk_%(table_name)s",
+        "fk": "fk_%(table_name)s_%(column_0_name)s_%(referred_table_name)s",
+        "uq": "uq_%(table_name)s_%(column_0_name)s",
+        "ck": "ck_%(table_name)s_%(constraint_name)s",
+        "ix": "ix_%(table_name)s_%(column_0_name)s",
+    }
 
-    with op.batch_alter_table("chat_messages") as batch_op:
+    with op.batch_alter_table("chat_messages", naming_convention=_batch_naming) as batch_op:
         batch_op.drop_index("ix_chat_messages_user_id")
         batch_op.drop_column("user_id")
 
-    with op.batch_alter_table("chat_sessions") as batch_op:
+    with op.batch_alter_table("chat_sessions", naming_convention=_batch_naming) as batch_op:
         batch_op.drop_index("ix_chat_sessions_business_id")
         batch_op.drop_column("business_id")
 
-    with op.batch_alter_table("recommendation_lifecycle") as batch_op:
+    with op.batch_alter_table("recommendation_lifecycle", naming_convention=_batch_naming) as batch_op:
         batch_op.drop_index("ix_recommendation_lifecycle_user_id")
         batch_op.drop_column("user_id")
 

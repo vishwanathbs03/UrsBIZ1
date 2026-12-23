@@ -20,6 +20,7 @@ import type { OpportunityItem } from "@/types/intelligence";
 
 interface BiggestOpportunityProps {
   opportunities: OpportunityItem[];
+  currency?: string | null;
 }
 
 const PRIORITY_RANK = { Critical: 0, High: 1, Medium: 2, Low: 3 } as const;
@@ -37,7 +38,10 @@ function pickTop(opps: OpportunityItem[]): OpportunityItem | null {
     })[0] || null;
 }
 
-export const BiggestOpportunity: React.FC<BiggestOpportunityProps> = ({ opportunities }) => {
+export const BiggestOpportunity: React.FC<BiggestOpportunityProps> = ({
+  opportunities,
+  currency = "INR",
+}) => {
   const top = pickTop(opportunities);
 
   if (!top) {
@@ -86,7 +90,9 @@ export const BiggestOpportunity: React.FC<BiggestOpportunityProps> = ({ opportun
           <div className="rounded-md border border-border/60 bg-background p-2.5">
             <span className="block text-[10px] font-bold uppercase tracking-wider text-muted-foreground">Potential impact</span>
             <span className="block text-foreground">
-              {top.estimated_value > 0 ? `$${top.estimated_value.toLocaleString()} (scenario)` : "Potential value not yet quantified"}
+              {top.estimated_value > 0
+                ? `${(currency || "INR").toUpperCase() === "INR" ? "₹" : `${(currency || "").toUpperCase()} `}${top.estimated_value.toLocaleString("en-IN")} (scenario)`
+                : "Potential value not yet quantified"}
             </span>
           </div>
           <div className="rounded-md border border-border/60 bg-background p-2.5">

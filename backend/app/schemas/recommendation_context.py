@@ -66,6 +66,7 @@ class SalesIntelligenceContext(BaseModel):
     first_transaction_date: Optional[str] = None
     latest_transaction_date: Optional[str] = None
     date_range_days: int = 0
+    inclusive_calendar_days: int = 0
     duplicate_transactions_excluded: int = 0
     data_freshness_iso: Optional[str] = None
 
@@ -74,8 +75,11 @@ class CustomerAnalyticsContext(BaseModel):
     """Customer purchasing behavior, concentration, and inactivity metrics."""
 
     total_customers: int = 0
+    eligible_buyers: int = 0
     repeat_customers: int = 0
-    repeat_rate_pct: float = 0.0
+    repeat_rate_pct: Optional[float] = None
+    repeat_rate_unavailable_reason: Optional[str] = None
+    order_identity_warning: Optional[str] = None
     average_order_value: float = 0.0
     top_customers_by_revenue: list[dict[str, Any]] = Field(default_factory=list)
     declining_customers: list[dict[str, Any]] = Field(default_factory=list)

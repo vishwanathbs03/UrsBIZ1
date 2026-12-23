@@ -10,6 +10,7 @@ import {
   rulesService,
   twinService,
 } from "@/services";
+import { useAuth } from "@/hooks/use-auth";
 import { queryKeys } from "@/lib/query-keys";
 import type {
   AIDecisionResponse,
@@ -101,9 +102,12 @@ export interface UseInsightsDataResult {
 // --------------------------------------------------------------------------- //
 
 export function useDecisionQuery() {
+  const { user } = useAuth();
+  const activeBusinessId = user?.active_business_id ?? null;
   return useQuery<AIDecisionResponse>({
-    queryKey: queryKeys.decision(),
+    queryKey: queryKeys.decision(activeBusinessId),
     queryFn: () => decisionService.compute(),
+    enabled: Boolean(user),
     // AI Decision can legitimately 404 in the current milestone.
     // Tolerate that; surface anything else.
     retry: (failureCount, error) => {
@@ -114,30 +118,42 @@ export function useDecisionQuery() {
 }
 
 export function useRulesQuery() {
+  const { user } = useAuth();
+  const activeBusinessId = user?.active_business_id ?? null;
   return useQuery<RulesResponse>({
-    queryKey: queryKeys.rules(),
+    queryKey: queryKeys.rules(activeBusinessId),
     queryFn: () => rulesService.compute(),
+    enabled: Boolean(user),
   });
 }
 
 export function useRecommendationsQuery() {
+  const { user } = useAuth();
+  const activeBusinessId = user?.active_business_id ?? null;
   return useQuery<RecommendationsResponse>({
-    queryKey: queryKeys.recommendations(),
+    queryKey: queryKeys.recommendations(activeBusinessId),
     queryFn: () => recommendationsService.compute(),
+    enabled: Boolean(user),
   });
 }
 
 export function useRoadmapQuery() {
+  const { user } = useAuth();
+  const activeBusinessId = user?.active_business_id ?? null;
   return useQuery<RoadmapResponse>({
-    queryKey: queryKeys.roadmap(),
+    queryKey: queryKeys.roadmap(activeBusinessId),
     queryFn: () => roadmapService.compute(),
+    enabled: Boolean(user),
   });
 }
 
 export function useTwinQuery() {
+  const { user } = useAuth();
+  const activeBusinessId = user?.active_business_id ?? null;
   return useQuery<TwinResponse>({
-    queryKey: queryKeys.twin(),
+    queryKey: queryKeys.twin(activeBusinessId),
     queryFn: () => twinService.compute(),
+    enabled: Boolean(user),
   });
 }
 

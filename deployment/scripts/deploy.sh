@@ -1,47 +1,34 @@
 #!/usr/bin/env bash
-# =============================================================================
-# deploy.sh — deploy the stack.
-#
-# Usage:
-#   deployment/scripts/deploy.sh             # staging (base compose)
-#   deployment/scripts/deploy.sh prod        # production overlay
-#
-# This script is intentionally thin — it does the same thing an
-# operator would type by hand. A real CI/CD pipeline would replace it
-# with a GitHub Actions / GitLab CI / Argo workflow; the brief is
-# explicit that no CI/CD is in scope.
-# =============================================================================
-
+# Validate the canonical Compose file by default. No example credentials.
 set -euo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ROOT_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
-
-TARGET="${1:-staging}"
-
-case "${TARGET}" in
-    staging|dev|local)
-        echo "[deploy] target=staging (docker-compose.yml)"
-        docker compose -f "${ROOT_DIR}/docker-compose.yml" \
-                      --env-file "${ROOT_DIR}/deployment/env/.env.staging.example" \
-                      up -d --build
-        ;;
-    prod|production)
-        # H7.0 — the canonical production overlay was renamed to
-        # docker-compose.production.yml so its name matches its
-        # purpose and the file is grep-friendly. The legacy
-        # docker-compose.prod.yml was removed; this branch must
-        # point at the new name.
-        echo "[deploy] target=production (docker-compose.yml + docker-compose.production.yml)"
-        docker compose -f "${ROOT_DIR}/docker-compose.yml" \
-                      -f "${ROOT_DIR}/docker-compose.production.yml" \
-                      --env-file "${ROOT_DIR}/deployment/env/.env.production.example" \
-                      up -d --build
-        ;;
-    *)
-        echo "[deploy] unknown target: ${TARGET} (use staging|prod)" >&2
-        exit 1
-        ;;
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+target="${1:-staging}"
+mode="${2:---check}"
+if [[ $# -gt 2 || ( "$mode" != --check && "$mode" != --apply ) ]]; then
+  echo "Usage: deploy.sh [staging|prod] [--check|--apply]" >&2
+  exit 2
+fi
+case "$target" in
+  staging|dev|local) export URSBIZ_BACKEND_ENV_FILE="$root/deployment/env/.env.staging" ;;
+  prod|production)
+    export URSBIZ_BACKEND_ENV_FILE="$root/deployment/env/.env.production"
+    if [[ "$mode" == --apply ]]; then
+      echo "Production remains on R42 HOLD. Review the release decision first." >&2
+      exit 2
+    fi ;;
+  *) echo "Unknown deployment target." >&2; exit 2 ;;
 esac
-
-echo "[deploy] done"
+[[ -s "$URSBIZ_BACKEND_ENV_FILE" && ! -L "$URSBIZ_BACKEND_ENV_FILE" ]] || { echo 'Private service configuration missing.' >&2; exit 2; }
+: "${GRAFANA_ADMIN_PASSWORD:?Missing private monitoring configuration}"
+: "${TAG:?Provide the same explicit image tag used by build.sh}"
+[[ "$TAG" != latest ]] || { echo "Select a versioned build." >&2; exit 2; }
+project=ursbiz-staging
+if [[ "$target" == prod* ]]; then project=ursbiz; fi
+compose=(docker compose -p "$project" -f "$root/docker-compose.yml")
+"${compose[@]}" config --quiet
+echo "Compose configuration validated for $target."
+if [[ "$mode" == --apply ]]; then
+  : "${PROXY_URL:?Set the staging origin for readiness verification}"
+  "${compose[@]}" up -d --no-build --wait --wait-timeout 180
+  bash "$root/deployment/scripts/healthcheck.sh"
+fi

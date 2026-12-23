@@ -1,9 +1,11 @@
-fastapi==0.115.5
+fastapi==0.168.3
+starlette==1.11.2
 uvicorn[standard]==0.32.1
+gunicorn==23.0.0
 pydantic==2.10.3
 pydantic-settings==2.6.1
 pydantic[email]==2.10.3
-python-dotenv==1.0.1
+python-dotenv==1.2.4
 SQLAlchemy==2.0.36
 psycopg2-binary==2.9.11
 alembic==1.14.0
@@ -12,7 +14,7 @@ httpx==0.28.1
 # --- Authentication (Sprint 1 Part 3) ---
 passlib[bcrypt]==1.7.4
 bcrypt==4.0.1
-python-jose[cryptography]==3.3.0
+PyJWT[crypto]==2.15.1
 email-validator==2.2.0
 
 # --- OCR (multipart upload support, transitively required by FastAPI) ---
@@ -20,12 +22,13 @@ email-validator==2.2.0
 # form-data parameters. Not a feature change; just pins the version the
 # dev venv was using so the production image boots without surprise
 # missing-dep failures.
-python-multipart==0.0.20
+python-multipart==0.0.37
 
 # --- PDF & XLSX Reports / Analytics (Phase 3, Phase 4 & Sprint 13.2) ---
-reportlab==4.2.5
-Pillow==10.4.0
-cryptography==43.0.3
+reportlab==4.4.10
+uharfbuzz==0.55.0
+Pillow==13.0.0
+cryptography==51.0.1
 numpy==2.4.4
 pandas==2.3.3
 openpyxl==3.1.5

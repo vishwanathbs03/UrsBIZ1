@@ -15,7 +15,7 @@ Why narrow:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 
@@ -121,6 +121,6 @@ def article_from_dict(d: dict) -> Article:
         # is purely for UI display.
         created_at=str(
             d.get("created_at")
-            or datetime.utcnow().date().isoformat()
+            or datetime.now(timezone.utc).date().isoformat()
         ),
     )

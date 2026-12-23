@@ -31,7 +31,7 @@ def upgrade() -> None:
     # 1. Create audit_worker_jobs transactional queue table
     op.create_table(
         "audit_worker_jobs",
-        sa.Column("id", sa.BigInteger(), primary_key=True, autoincrement=True),
+        sa.Column("id", sa.BigInteger().with_variant(sa.Integer(), "sqlite"), primary_key=True, autoincrement=True),
         sa.Column("job_id", sa.String(64), nullable=False, unique=True, index=True),
         sa.Column(
             "business_id",
@@ -93,6 +93,10 @@ def upgrade() -> None:
 
     # 2. Ensure pgcrypto extension exists in extensions schema, then create
     # PostgreSQL SECURITY DEFINER procedure public.record_transition_checkpoint
+    bind = op.get_bind()
+    if bind.dialect.name != "postgresql":
+        return
+
     op.execute(
         """
         DO $$
@@ -305,8 +309,10 @@ def downgrade() -> None:
     # Refuse destructive downgrade if audit_worker_jobs contains ANY records
     # (PENDING, CLAIMED, COMPLETED, FAILED, or historical execution results).
     bind = op.get_bind()
+    is_pg = bind.dialect.name == "postgresql"
+    schema_prefix = "public." if is_pg else ""
     has_jobs = bind.execute(
-        sa.text("SELECT EXISTS (SELECT 1 FROM public.audit_worker_jobs)")
+        sa.text(f"SELECT EXISTS (SELECT 1 FROM {schema_prefix}audit_worker_jobs)")
     ).scalar()
     if has_jobs:
         raise RuntimeError(
@@ -316,13 +322,14 @@ def downgrade() -> None:
         )
 
     # 2. Drop procedure only when audit queue is completely empty
-    op.execute(
-        """
-        DROP FUNCTION IF EXISTS public.record_transition_checkpoint(
-            INTEGER, VARCHAR, VARCHAR, VARCHAR, VARCHAR, INTEGER, VARCHAR, VARCHAR, VARCHAR, VARCHAR, VARCHAR, VARCHAR, TIMESTAMP WITH TIME ZONE
-        );
-        """
-    )
+    if is_pg:
+        op.execute(
+            """
+            DROP FUNCTION IF EXISTS public.record_transition_checkpoint(
+                INTEGER, VARCHAR, VARCHAR, VARCHAR, VARCHAR, INTEGER, VARCHAR, VARCHAR, VARCHAR, VARCHAR, VARCHAR, VARCHAR, TIMESTAMP WITH TIME ZONE
+            );
+            """
+        )
 
     # 3. Drop audit_worker_jobs table only when empty
     op.drop_table("audit_worker_jobs")

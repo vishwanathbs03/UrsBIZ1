@@ -110,6 +110,7 @@ _SCENARIO_KEYWORDS = (
     "would become", "would be", "could grow to",
     "sensitivity", "best case", "worst case",
     "increase by", "decrease by", "rise by", "fall by",
+    "ಪಾವತಿಸಿದರೆ", "ಬಂದರೆ", "ಕಡಿಮೆಯಾದರೆ", "ಹೆಚ್ಚಾದರೆ",
 )
 _EXTERNAL_FACT_KEYWORDS = (
     "according to google", "according to wikipedia",
@@ -117,14 +118,18 @@ _EXTERNAL_FACT_KEYWORDS = (
     "experts say", "globally", "worldwide",
     "industry standard", "best practice says",
 )
-_UNKNOWN_KEYWORDS = (
+_EXPLICIT_UNKNOWN_KEYWORDS = (
     "i don't know", "i do not know", "i'm not sure",
     "cannot determine", "can't determine",
     "i'm unable to", "i am unable to",
     "no information", "insufficient information",
-    "would need more", "need more information",
-    "missing", "i lack",
+    "i lack",
+    "ಗೊತ್ತಿಲ್ಲ", "ನಿರ್ಧರಿಸಲು ಸಾಧ್ಯವಿಲ್ಲ", "ಮಾಹಿತಿ ಇಲ್ಲ",
 )
+_SOFT_UNKNOWN_KEYWORDS = (
+    "would need more", "need more information", "missing",
+)
+_UNKNOWN_KEYWORDS = _EXPLICIT_UNKNOWN_KEYWORDS + _SOFT_UNKNOWN_KEYWORDS
 
 
 def categorize_claim(text: str, context: object = None) -> ClaimCategory:
@@ -153,17 +158,21 @@ def categorize_claim(text: str, context: object = None) -> ClaimCategory:
         return "UNKNOWN"
     lower = text.lower()
 
-    # 1. UNKNOWN — explicit admission wins.
-    if any(kw in lower for kw in _UNKNOWN_KEYWORDS):
+    # 1. UNKNOWN — explicit uncertainty admissions always win.
+    if any(kw in lower for kw in _EXPLICIT_UNKNOWN_KEYWORDS):
         return "UNKNOWN"
 
     # 2. RECOMMENDATION — actionable / imperative.
     if any(kw in lower for kw in _RECOMMENDATION_KEYWORDS):
         return "RECOMMENDATION"
 
-    # 3. SCENARIO — conditional / hypothetical.
+    # 3. SCENARIO — conditional / hypothetical statements win over incidental 'missing' words (R33).
     if any(kw in lower for kw in _SCENARIO_KEYWORDS):
         return "SCENARIO"
+
+    # 3b. Soft unknown markers when no explicit scenario statement is present.
+    if any(kw in lower for kw in _SOFT_UNKNOWN_KEYWORDS):
+        return "UNKNOWN"
 
     # 4. CALCULATION — arithmetic / number-anchored.
     if any(kw in lower for kw in _CALCULATION_KEYWORDS):

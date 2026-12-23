@@ -54,7 +54,7 @@ export function UploadHistoryTab({ uploads, onUploadDeleted }: UploadHistoryTabP
               <th className="p-3">Uploaded At</th>
               <th className="p-3">Valid Rows</th>
               <th className="p-3">Rejected Rows</th>
-              <th className="p-3">Quality Score</th>
+              <th className="p-3" title="Share of all rows accepted as new sales. Duplicates add no new sales.">New rows (%)</th>
               <th className="p-3 text-right">Actions</th>
             </tr>
           </thead>

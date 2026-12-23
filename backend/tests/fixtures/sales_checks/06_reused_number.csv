@@ -1,0 +1,3 @@
+transaction_date,product_name,quantity,unit_price,total_amount,customer_name,product_id,invoice_id
+2026-04-02,Bolt,2,50,100,A,S1,INV1
+2027-04-02,Bolt,2,50,100,A,S1,INV1

@@ -1,0 +1,196 @@
+{
+  "date_local": "2026-12-20",
+  "scope": "Local public-package dependency checks. Point in time. No app source or operational data included.",
+  "npm": {
+    "command": "npm audit --package-lock-only --json",
+    "before": {
+      "counts": {
+        "info": 0,
+        "low": 2,
+        "moderate": 8,
+        "high": 7,
+        "critical": 2,
+        "total": 19
+      },
+      "affected_packages": {
+        "@eslint/plugin-kit": "low",
+        "@typescript-eslint/eslint-plugin": "moderate",
+        "@typescript-eslint/parser": "moderate",
+        "@typescript-eslint/type-utils": "moderate",
+        "@typescript-eslint/typescript-estree": "moderate",
+        "@typescript-eslint/utils": "moderate",
+        "brace-expansion": "high",
+        "cross-spawn": "critical",
+        "eslint": "low",
+        "js-yaml": "high",
+        "minimatch": "moderate",
+        "nanoid": "high",
+        "next": "critical",
+        "postcss": "high",
+        "postcss-selector-parser": "moderate",
+        "semver": "moderate",
+        "sharp": "high",
+        "source-map-js": "high",
+        "zod": "high"
+      }
+    },
+    "after": {
+      "counts": {
+        "info": 0,
+        "low": 0,
+        "moderate": 0,
+        "high": 0,
+        "critical": 0,
+        "total": 0
+      },
+      "affected_packages": {}
+    }
+  },
+  "python": {
+    "command": "pip-audit --no-deps --disable-pip -r <installed-environment-freeze> --format json",
+    "before": {
+      "reviewed": 60,
+      "affected": 8,
+      "details": {
+        "cryptography": {
+          "version": "43.0.3",
+          "advisories": [
+            "GHSA-537c-gmf6-5ccf",
+            "PYSEC-2026-1284",
+            "PYSEC-2026-2141",
+            "PYSEC-2026-35",
+            "PYSEC-2026-3553",
+            "PYSEC-2026-3554"
+          ]
+        },
+        "ecdsa": {
+          "version": "0.19.2",
+          "advisories": [
+            "PYSEC-2026-1325"
+          ]
+        },
+        "pillow": {
+          "version": "10.4.0",
+          "advisories": [
+            "CVE-2026-112390",
+            "CVE-2026-112391",
+            "CVE-2026-112393",
+            "CVE-2026-112395",
+            "CVE-2026-112399",
+            "CVE-2026-112400",
+            "CVE-2026-112401",
+            "CVE-2026-112404",
+            "CVE-2026-112406",
+            "CVE-2026-112891",
+            "CVE-2026-112892",
+            "CVE-2026-112893",
+            "CVE-2026-112894",
+            "CVE-2026-112895",
+            "CVE-2026-112897",
+            "CVE-2026-112899",
+            "CVE-2026-112900",
+            "CVE-2026-128066",
+            "CVE-2026-128067",
+            "CVE-2026-96638",
+            "CVE-2026-96640",
+            "CVE-2026-96778",
+            "PYSEC-2026-165",
+            "PYSEC-2026-2249",
+            "PYSEC-2026-2250",
+            "PYSEC-2026-2252",
+            "PYSEC-2026-2253",
+            "PYSEC-2026-2254",
+            "PYSEC-2026-2255",
+            "PYSEC-2026-2256",
+            "PYSEC-2026-2257",
+            "PYSEC-2026-2874",
+            "PYSEC-2026-3451",
+            "PYSEC-2026-3453",
+            "PYSEC-2026-3454",
+            "PYSEC-2026-3493",
+            "PYSEC-2026-3494",
+            "PYSEC-2026-3495",
+            "PYSEC-2026-3496",
+            "PYSEC-2026-4326",
+            "PYSEC-2026-4327",
+            "PYSEC-2026-4329",
+            "PYSEC-2026-4330",
+            "PYSEC-2026-4331",
+            "PYSEC-2026-4332",
+            "PYSEC-2026-4334",
+            "PYSEC-2026-4335",
+            "PYSEC-2026-4337",
+            "PYSEC-2026-4338",
+            "PYSEC-2026-4340",
+            "PYSEC-2026-4341",
+            "PYSEC-2026-4343",
+            "PYSEC-2026-4363"
+          ]
+        },
+        "pytest": {
+          "version": "8.3.5",
+          "advisories": [
+            "PYSEC-2026-1845"
+          ]
+        },
+        "python-dotenv": {
+          "version": "1.0.1",
+          "advisories": [
+            "PYSEC-2026-2270"
+          ]
+        },
+        "python-jose": {
+          "version": "3.3.0",
+          "advisories": [
+            "PYSEC-2024-232",
+            "PYSEC-2024-233",
+            "PYSEC-2025-185",
+            "PYSEC-2026-4298"
+          ]
+        },
+        "python-multipart": {
+          "version": "0.0.20",
+          "advisories": [
+            "PYSEC-2026-1852",
+            "PYSEC-2026-3036",
+            "PYSEC-2026-3037",
+            "PYSEC-2026-3038",
+            "PYSEC-2026-3039",
+            "PYSEC-2026-3040"
+          ]
+        },
+        "starlette": {
+          "version": "0.41.3",
+          "advisories": [
+            "PYSEC-2026-161",
+            "PYSEC-2026-1941",
+            "PYSEC-2026-1942",
+            "PYSEC-2026-2280",
+            "PYSEC-2026-2281",
+            "PYSEC-2026-248",
+            "PYSEC-2026-249"
+          ]
+        }
+      }
+    },
+    "after": {
+      "reviewed": 59,
+      "affected": 0,
+      "details": {}
+    }
+  },
+  "compared_files": {
+    "frontend/package-lock.json": {
+      "before": "19d05db8f17582599c3c507b67e00a88e85e4dc881dbeef54761d558b6ee13ab",
+      "after": "eea5b2b84ef0c22f13f22d7be83ce555b50c9b4be58169640c4c2cddcc71bebb"
+    },
+    "backend/requirements.txt": {
+      "before": "472055508136eabbf1e6f5c50d99f10678e3c4a0574a5e7658653be58251a118",
+      "after": "edee131ac7c93e4f80bca035171e7f854d805189e6f94eaa3fdeb1b902dd681d"
+    },
+    "backend/requirements-dev.txt": {
+      "before": "8c5be625d553d78934ff88d020088c3dd75999d519e26b878836757394b83b2d",
+      "after": "c8e234c060840f0e5aefaae1e2cc138769b1b631db8e6763edca7cca2b556755"
+    }
+  }
+}
