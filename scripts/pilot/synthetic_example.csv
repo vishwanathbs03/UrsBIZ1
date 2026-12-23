@@ -1,0 +1,4 @@
+shop,week,onboarded,active,minutes_before,minutes_after,mismatches,price_inr,monthly_cost_inr,would_pay
+P001,1,1,1,45,30,0,299,90,unknown
+P001,2,1,1,40,25,0,299,90,yes
+P002,1,0,0,0,0,0,249,100,no

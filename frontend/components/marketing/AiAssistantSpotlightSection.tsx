@@ -2,10 +2,8 @@
 
 import Link from "next/link";
 import {
-  CheckCircle2,
   FileSearch,
   Lightbulb,
-  ShieldCheck,
   Sparkles,
   User,
 } from "lucide-react";
@@ -14,7 +12,7 @@ import { UrsBizIcon } from "@/components/common/Logo";
 import { useLanguage } from "@/context/language-context";
 
 export function AiAssistantSpotlightSection() {
-  const { t } = useLanguage();
+  const { t, language } = useLanguage();
 
   return (
     <section className="py-20 md:py-28 bg-[#0A192F] text-slate-100 border-y border-slate-800 relative overflow-hidden">
@@ -41,20 +39,6 @@ export function AiAssistantSpotlightSection() {
               {t("landing.aiSection.subtitle")}
             </p>
 
-            {/* Architecture Flow Breakdown */}
-            <div className="space-y-3 pt-2">
-              {[
-                "1. Verified Business Twin Data as the only grounding source",
-                "2. Deterministic rule-engine checks for financial invariants",
-                "3. Zero hallucinations — answers cite exact Evidence IDs",
-              ].map((point) => (
-                <div key={point} className="flex items-start gap-2.5 text-xs text-slate-300">
-                  <CheckCircle2 className="size-4 text-cyan-400 shrink-0 mt-0.5" />
-                  <span>{point}</span>
-                </div>
-              ))}
-            </div>
-
             <div className="pt-4">
               <Button
                 asChild
@@ -77,12 +61,9 @@ export function AiAssistantSpotlightSection() {
                   <UrsBizIcon size={26} />
                   <div>
                     <span className="text-xs font-bold text-white">UrsBiz AI Copilot</span>
-                    <p className="text-[10px] text-slate-400">Strict Grounded Mode</p>
+                    <p className="text-[10px] text-slate-400">{language === "kn" ? "ಮಾದರಿ ಸಂಭಾಷಣೆ" : "Example conversation"}</p>
                   </div>
                 </div>
-                <span className="inline-flex items-center gap-1 rounded-md bg-emerald-500/10 border border-emerald-500/30 px-2 py-0.5 text-[10px] font-bold text-emerald-400">
-                  <ShieldCheck className="size-3" /> Grounded In Reality
-                </span>
               </div>
 
               {/* User Question Bubble */}

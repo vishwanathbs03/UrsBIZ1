@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { ChevronRight, Landmark, Sparkles } from "lucide-react";
+import { Landmark, Sparkles } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useLanguage } from "@/context/language-context";
 
@@ -63,7 +63,6 @@ export function SchemesSection() {
                     <Sparkles className="size-3" />
                     {s.match}
                   </span>
-                  <span className="text-[11px] font-bold text-muted-foreground">Active Scheme</span>
                 </div>
 
                 <h3 className="text-lg font-bold text-foreground tracking-tight">
@@ -79,10 +78,6 @@ export function SchemesSection() {
                 </p>
               </div>
 
-              <div className="pt-3 border-t border-border/40 flex items-center justify-between text-xs font-semibold text-primary">
-                <span>Auto-Matched by Digital Twin</span>
-                <ChevronRight className="size-4" />
-              </div>
             </div>
           ))}
         </div>

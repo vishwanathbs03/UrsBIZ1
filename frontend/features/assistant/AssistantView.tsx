@@ -20,8 +20,10 @@ import {
   Layers,
   MessageSquare,
   Sparkles,
+  X,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { ApiError } from "@/services/api-client";
 import { EmptyState } from "@/components/common/EmptyState";
 import { ErrorState } from "@/components/common/ErrorState";
 import { PageContainer } from "@/components/layout/PageContainer";
@@ -120,6 +122,7 @@ export function AssistantView() {
 
   const [serverHistory, setServerHistory] = useState(true);
   const [activeSessionId, setActiveSessionId] = useState<number | null>(null);
+  const [sessionRevision, setSessionRevision] = useState(0);
   const [serverLoading, setServerLoading] = useState(false);
   const [serverError, setServerError] = useState<string | null>(null);
   const [serverMessages, setServerMessages] = useState<ChatMessageOut[]>([]);
@@ -130,43 +133,148 @@ export function AssistantView() {
   const [showMobileHistory, setShowMobileHistory] = useState(false);
   const [showMobileContext, setShowMobileContext] = useState(false);
 
+  // Close mobile drawers on Escape or business switch.
+  useEffect(() => {
+    if (!showMobileHistory && !showMobileContext) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setShowMobileHistory(false);
+        setShowMobileContext(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [showMobileHistory, showMobileContext]);
+
+  const activeBusinessId =
+    state.status === "ready" ? (state.bundle.twin.identity?.business_id ?? null) : null;
+  const lastBusinessIdRef = useRef<number | null>(null);
+  const scopeEpochRef = useRef(0);
+  const submittingRef = useRef(false);
+
+  useEffect(() => {
+    const onScopeCleared = () => {
+      scopeEpochRef.current += 1;
+      submittingRef.current = false;
+      setActiveSessionId(null);
+      setServerMessages([]);
+      setServerError(null);
+      setServerLoading(false);
+      setShowMobileHistory(false);
+      setShowMobileContext(false);
+      clear();
+    };
+    window.addEventListener("ursbiz:business-changed", onScopeCleared);
+    window.addEventListener("ursbiz:signed-out", onScopeCleared);
+    return () => {
+      window.removeEventListener("ursbiz:business-changed", onScopeCleared);
+      window.removeEventListener("ursbiz:signed-out", onScopeCleared);
+    };
+  }, [clear]);
+
+  useEffect(() => {
+    if (activeBusinessId === null) return;
+    if (lastBusinessIdRef.current !== null && lastBusinessIdRef.current !== activeBusinessId) {
+      scopeEpochRef.current += 1;
+      setActiveSessionId(null);
+      setServerMessages([]);
+      setServerError(null);
+      setServerLoading(false);
+      clear();
+    }
+    lastBusinessIdRef.current = activeBusinessId;
+  }, [activeBusinessId, clear]);
+
   const visibleMessages: LocalChatMessage[] = serverHistory
     ? serverMessages.map(toLocalMessage)
     : conversation.messages;
 
+  const handleExportVisibleConversation = () => {
+    if (visibleMessages.length === 0 || typeof document === "undefined") return;
+    if (!serverHistory) {
+      const legalName =
+        state.status === "ready" ? state.bundle.twin.identity?.legal_name : undefined;
+      const { url, filename } = exportConversation("json", legalName);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      return;
+    }
+    const stamp = new Date().toISOString().slice(0, 10);
+    const legalName =
+      state.status === "ready" ? (state.bundle.twin.identity?.legal_name ?? "business") : "business";
+    const safeName = legalName
+      .replace(/[^a-z0-9]+/gi, "-")
+      .replace(/^-+|-+$/g, "")
+      .toLowerCase();
+    const payload = {
+      business_id: activeBusinessId,
+      business_name: legalName,
+      session_id: activeSessionId,
+      exported_at: new Date().toISOString(),
+      messages: visibleMessages.map((m) => ({
+        id: m.id,
+        role: m.role,
+        content: m.content,
+        created_at: m.createdAt,
+        fallback_used: m.fallback_used ?? null,
+        generation_method: m.generation?.generation_method ?? null,
+      })),
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${safeName}-chat-${activeSessionId ?? "draft"}-${stamp}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
   const handleServerNew = async () => {
     if (serverLoading) return;
+    const reqEpoch = scopeEpochRef.current;
     setServerLoading(true);
     setServerError(null);
     try {
       const detail = await chatService.createSession("");
+      if (reqEpoch !== scopeEpochRef.current) return;
       setActiveSessionId(detail.id);
       setServerMessages(detail.messages);
       setShowMobileHistory(false);
     } catch (err) {
+      if (reqEpoch !== scopeEpochRef.current) return;
       setServerError(
         err instanceof Error ? err.message : "Could not start a new conversation.",
       );
     } finally {
-      setServerLoading(false);
+      if (reqEpoch === scopeEpochRef.current) {
+        setServerLoading(false);
+      }
     }
   };
 
   const handleServerResume = async (sessionId: number) => {
     if (serverLoading) return;
+    const reqEpoch = scopeEpochRef.current;
     setServerLoading(true);
     setServerError(null);
     try {
       const detail = await chatService.getSession(sessionId);
+      if (reqEpoch !== scopeEpochRef.current) return;
       setActiveSessionId(detail.id);
       setServerMessages(detail.messages);
       setShowMobileHistory(false);
     } catch (err) {
+      if (reqEpoch !== scopeEpochRef.current) return;
       setServerError(
         err instanceof Error ? err.message : "Could not resume that conversation.",
       );
     } finally {
-      setServerLoading(false);
+      if (reqEpoch === scopeEpochRef.current) {
+        setServerLoading(false);
+      }
     }
   };
 
@@ -179,8 +287,11 @@ export function AssistantView() {
   };
 
   const handleServerSubmit = async (prompt: string) => {
-    if (serverLoading) return;
+    if (serverLoading || submittingRef.current) return;
+    submittingRef.current = true;
+    const reqEpoch = scopeEpochRef.current;
     setServerError(null);
+    setServerLoading(true);
 
     const buildLocalFallbackMessages = (): [LocalChatMessage, LocalChatMessage] | null => {
       if (state.status !== "ready") return null;
@@ -236,32 +347,41 @@ export function AssistantView() {
       return [userMsg, assistantMsg];
     };
 
-    let sessionId = activeSessionId;
-    if (sessionId === null) {
-      try {
-        const detail = await chatService.createSession("");
-        sessionId = detail.id;
-        setActiveSessionId(detail.id);
-      } catch (err) {
-        const local = buildLocalFallbackMessages();
-        if (local) {
-          setServerMessages(local.map(localToOut));
-          setServerError(null);
-        } else {
-          setServerError(
-            err instanceof Error ? err.message : "Could not start a conversation.",
-          );
-        }
-        return;
-      }
-    }
-    setServerLoading(true);
     try {
+      let sessionId = activeSessionId;
+      if (sessionId === null) {
+        try {
+          const detail = await chatService.createSession("");
+          if (reqEpoch !== scopeEpochRef.current) return;
+          sessionId = detail.id;
+          setActiveSessionId(detail.id);
+        } catch (err) {
+          if (reqEpoch !== scopeEpochRef.current) return;
+          if (err instanceof ApiError && err.status === 401) {
+            setActiveSessionId(null);
+            setServerMessages([]);
+            setServerError("Your session has expired. Please sign in again to continue.");
+            return;
+          }
+          const local = buildLocalFallbackMessages();
+          if (local) {
+            setServerMessages(local.map(localToOut));
+            setServerError(null);
+          } else {
+            setServerError(
+              err instanceof Error ? err.message : "Could not start a conversation.",
+            );
+          }
+          return;
+        }
+      }
       const resp = await chatService.appendMessage(sessionId, prompt, {
         mode: useGroundedAI ? "grounded" : "open",
         language,
       });
+      if (reqEpoch !== scopeEpochRef.current) return;
       setActiveSessionId(resp.session.id);
+      setSessionRevision(n => n + 1);
       setServerError(null);
       if (resp.session && Array.isArray(resp.session.messages) && resp.session.messages.length > 0) {
         setServerMessages(resp.session.messages);
@@ -269,6 +389,21 @@ export function AssistantView() {
         setServerMessages((prev) => [...prev, resp.user_message, resp.assistant_message]);
       }
     } catch (err) {
+      if (reqEpoch !== scopeEpochRef.current) return;
+      if (err instanceof ApiError && err.status === 401) {
+        setActiveSessionId(null);
+        setServerMessages([]);
+        setServerError("Your session has expired. Please sign in again to continue.");
+        return;
+      }
+      if (err instanceof ApiError && (err.status === 403 || err.status === 404)) {
+        setActiveSessionId(null);
+        setServerMessages([]);
+        setServerError(
+          "This conversation is unavailable in the active business scope. Start a new chat to continue.",
+        );
+        return;
+      }
       const local = buildLocalFallbackMessages();
       if (local) {
         setServerMessages((prev) => [...prev, ...local.map(localToOut)]);
@@ -279,7 +414,10 @@ export function AssistantView() {
         );
       }
     } finally {
-      setServerLoading(false);
+      if (reqEpoch === scopeEpochRef.current) {
+        submittingRef.current = false;
+        setServerLoading(false);
+      }
     }
   };
 
@@ -371,9 +509,10 @@ export function AssistantView() {
           isFetching={isFetching}
           onRefresh={refresh}
           onClear={serverHistory ? handleServerClear : clear}
+          onExport={handleExportVisibleConversation}
           messageCount={visibleMessages.length}
           rightSlot={
-            <div className="flex items-center gap-1.5">
+            <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5">
               {/* Grounded vs Open Mode Toggle Pill */}
               <button
                 type="button"
@@ -382,8 +521,9 @@ export function AssistantView() {
                   setServerError(null);
                 }}
                 aria-pressed={useGroundedAI}
+                aria-label={useGroundedAI ? t("assistant.verifiedMode") : t("assistant.exploratoryMode")}
                 className={cn(
-                  "inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold transition-all",
+                  "inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border px-2 text-xs font-semibold transition-all sm:px-2.5",
                   useGroundedAI
                     ? "border-primary/40 bg-primary/10 text-primary hover:bg-primary/15"
                     : "border-border bg-background/60 text-muted-foreground hover:bg-muted/50",
@@ -406,7 +546,8 @@ export function AssistantView() {
                 variant={showQualityPanel ? "default" : "outline"}
                 size="sm"
                 onClick={() => setShowQualityPanel((p) => !p)}
-                className="h-8 px-2.5 text-xs gap-1.5"
+                className="h-8 shrink-0 px-2 text-xs gap-1.5 sm:px-2.5"
+                aria-label="AI Answer Quality & Feedback Analytics"
                 title="AI Answer Quality & Feedback Analytics"
               >
                 <BarChart2 className="size-3.5" />
@@ -416,20 +557,28 @@ export function AssistantView() {
               {/* Mobile Sidebar Toggle Buttons */}
               <Button
                 type="button"
-                variant="outline"
+                variant={showMobileHistory ? "default" : "outline"}
                 size="sm"
-                onClick={() => setShowMobileHistory((p) => !p)}
-                className="h-8 lg:hidden px-2 text-xs"
+                onClick={() => {
+                  setShowMobileContext(false);
+                  setShowMobileHistory((p) => !p);
+                }}
+                aria-expanded={showMobileHistory}
+                className="h-8 shrink-0 px-2 text-xs lg:hidden"
                 aria-label="Toggle chat history"
               >
                 <History className="size-3.5" />
               </Button>
               <Button
                 type="button"
-                variant="outline"
+                variant={showMobileContext ? "default" : "outline"}
                 size="sm"
-                onClick={() => setShowMobileContext((p) => !p)}
-                className="h-8 lg:hidden px-2 text-xs"
+                onClick={() => {
+                  setShowMobileHistory(false);
+                  setShowMobileContext((p) => !p);
+                }}
+                aria-expanded={showMobileContext}
+                className="h-8 shrink-0 px-2 text-xs lg:hidden"
                 aria-label="Toggle business context"
               >
                 <Info className="size-3.5" />
@@ -455,31 +604,58 @@ export function AssistantView() {
         )}
 
         {/* 3-Zone Workspace Layout */}
-        <div className="relative grid h-[calc(100vh-12rem)] min-h-[580px] grid-cols-1 gap-3 lg:grid-cols-[260px_minmax(0,1fr)_260px]">
+        <div className="relative grid min-h-[540px] grid-cols-1 gap-3 lg:h-[calc(100vh-12rem)] lg:grid-cols-[260px_minmax(0,1fr)_260px]">
+          {(showMobileHistory || showMobileContext) && (
+            <button
+              type="button"
+              aria-label="Close drawer"
+              onClick={() => {
+                setShowMobileHistory(false);
+                setShowMobileContext(false);
+              }}
+              className="fixed inset-0 z-40 bg-black/40 backdrop-blur-[1px] lg:hidden"
+            />
+          )}
+
           {/* Left Zone: Conversation Rail */}
           <aside
             aria-label="Conversation history"
             className={cn(
-              "hidden h-full lg:flex lg:flex-col",
+              "hidden min-w-0 h-full lg:flex lg:flex-col",
               showMobileHistory &&
-                "fixed inset-y-16 left-4 z-40 flex w-72 flex-col bg-background/95 shadow-2xl backdrop-blur-md lg:static lg:inset-auto lg:w-auto lg:shadow-none",
+                "fixed inset-y-4 left-3 z-50 flex w-72 max-w-[calc(100vw-1.5rem)] flex-col rounded-2xl bg-background shadow-2xl lg:static lg:inset-auto lg:w-auto lg:max-w-none lg:rounded-none lg:bg-transparent lg:shadow-none",
             )}
           >
+            {showMobileHistory && (
+              <div className="flex items-center justify-between border-b border-border/60 px-3 py-2 lg:hidden">
+                <span className="text-xs font-semibold text-foreground">Conversations</span>
+                <button
+                  type="button"
+                  onClick={() => setShowMobileHistory(false)}
+                  aria-label="Close chat history"
+                  className="rounded-md p-1 text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-primary"
+                >
+                  <X className="size-4" />
+                </button>
+              </div>
+            )}
             <ChatSessionsList
               onResume={handleServerResume}
               onNew={handleServerNew}
               activeSessionId={activeSessionId}
-              className="h-full"
+              revision={sessionRevision}
+              businessScopeKey={activeBusinessId}
+              className="min-h-0 flex-1"
             />
           </aside>
 
           {/* Center Zone: Main AI Copilot */}
-          <main
+          <section
             aria-label="AI Copilot workspace"
-            className="relative flex h-full flex-col overflow-hidden rounded-2xl border border-border/80 bg-card/40 shadow-xs backdrop-blur-xs"
+            className="relative flex min-w-0 min-h-[520px] flex-col overflow-hidden rounded-2xl border border-border/80 bg-card/40 shadow-xs backdrop-blur-xs lg:h-full"
           >
             {/* Conversation Stream */}
-            <div className="flex-1 min-h-0 overflow-y-auto">
+            <div className="flex flex-1 min-h-0 flex-col">
               <ConversationList
                 conversation={visibleConversation}
                 isThinking={isBusy}
@@ -518,18 +694,31 @@ export function AssistantView() {
                 />
               </div>
             </div>
-          </main>
+          </section>
 
           {/* Right Zone: Business Context */}
           <aside
             aria-label="Business context"
             className={cn(
-              "hidden h-full lg:flex lg:flex-col",
+              "hidden min-w-0 h-full lg:flex lg:flex-col",
               showMobileContext &&
-                "fixed inset-y-16 right-4 z-40 flex w-72 flex-col bg-background/95 shadow-2xl backdrop-blur-md lg:static lg:inset-auto lg:w-auto lg:shadow-none",
+                "fixed inset-y-4 right-3 z-50 flex w-72 max-w-[calc(100vw-1.5rem)] flex-col rounded-2xl bg-background shadow-2xl lg:static lg:inset-auto lg:w-auto lg:max-w-none lg:rounded-none lg:bg-transparent lg:shadow-none",
             )}
           >
-            <ContextPanel context={context} className="h-full" />
+            {showMobileContext && (
+              <div className="flex items-center justify-between border-b border-border/60 px-3 py-2 lg:hidden">
+                <span className="text-xs font-semibold text-foreground">Business Context</span>
+                <button
+                  type="button"
+                  onClick={() => setShowMobileContext(false)}
+                  aria-label="Close business context"
+                  className="rounded-md p-1 text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-primary"
+                >
+                  <X className="size-4" />
+                </button>
+              </div>
+            )}
+            <ContextPanel context={context} className="min-h-0 flex-1" />
           </aside>
         </div>
       </div>

@@ -18,8 +18,10 @@ export interface MetricCardProps {
   suffix?: string;
   /** Subtitle or explanatory context. */
   caption?: string;
-  /** Trend delta percentage or difference (e.g. +12.5 or -4.2). */
+  /** Trend delta percentage or point difference (e.g. +12.5 or -4). */
   trendDelta?: number;
+  /** Unit rendered next to trendDelta (defaults to '%', use ' pts' for score deltas). */
+  trendUnit?: string;
   /** Explicit trend direction if not inferred from trendDelta. */
   trendDirection?: "up" | "down" | "neutral";
   /** Trend label (e.g. "vs previous quarter"). */
@@ -42,6 +44,7 @@ export function MetricCard({
   suffix = "",
   caption,
   trendDelta,
+  trendUnit = "%",
   trendDirection,
   trendLabel = "vs last period",
   icon,
@@ -93,7 +96,7 @@ export function MetricCard({
               {badge}
             </span>
           )}
-          <h3 className="truncate text-xs font-semibold uppercase tracking-wider text-muted-foreground transition-colors group-hover:text-foreground">
+          <h3 className="break-words text-xs font-semibold uppercase leading-snug tracking-wider text-muted-foreground transition-colors group-hover:text-foreground">
             {title}
           </h3>
         </div>
@@ -105,41 +108,46 @@ export function MetricCard({
       </div>
 
       {/* Big Value Row */}
-      <div className="my-3 flex items-baseline gap-1">
+      <div className="my-3 flex flex-wrap items-baseline gap-1">
         {prefix && <span className="text-xl font-bold text-muted-foreground">{prefix}</span>}
-        <div className="text-3xl font-extrabold tracking-tight text-foreground sm:text-4xl">
+        <div className="break-words text-3xl font-extrabold tracking-tight text-foreground sm:text-4xl">
           {isNumeric ? <AnimatedCounter value={value as number} /> : <span>{value}</span>}
         </div>
         {suffix && <span className="text-sm font-semibold text-muted-foreground">{suffix}</span>}
       </div>
 
       {/* Footer row: Trend & Lineage tag */}
-      <div className="flex items-center justify-between gap-2 border-t border-border/60 pt-3 text-xs">
+      <div className="flex flex-wrap items-end justify-between gap-x-2 gap-y-1 border-t border-border/60 pt-3 text-xs">
         {direction ? (
-          <div className="flex items-center gap-1.5 truncate font-medium">
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5 font-medium">
             {direction === "up" && (
               <span className="inline-flex items-center gap-0.5 rounded-md border border-emerald-500/20 bg-emerald-500/10 px-1.5 py-0.5 text-[11px] font-semibold text-emerald-400">
                 <ArrowUpRight className="size-3.5" aria-hidden="true" />
-                {trendDelta != null ? `${Math.abs(trendDelta)}%` : ""}
+                {trendDelta != null ? `+${Math.abs(trendDelta)}${trendUnit}` : ""}
               </span>
             )}
             {direction === "down" && (
               <span className="inline-flex items-center gap-0.5 rounded-md border border-rose-500/20 bg-rose-500/10 px-1.5 py-0.5 text-[11px] font-semibold text-rose-400">
                 <ArrowDownRight className="size-3.5" aria-hidden="true" />
-                {trendDelta != null ? `${Math.abs(trendDelta)}%` : ""}
+                {trendDelta != null ? `-${Math.abs(trendDelta)}${trendUnit}` : ""}
               </span>
             )}
             {direction === "neutral" && (
               <span className="inline-flex items-center gap-0.5 rounded-md border border-border bg-secondary px-1.5 py-0.5 text-[11px] font-semibold text-muted-foreground">
                 <Minus className="size-3.5" aria-hidden="true" />
+                {trendDelta != null ? `${trendDelta}${trendUnit}` : ""}
               </span>
             )}
             {trendLabel && (
-              <span className="truncate text-[11px] text-muted-foreground">{trendLabel}</span>
+              <span className="min-w-0 break-words text-[11px] leading-snug text-muted-foreground">
+                {trendLabel}
+              </span>
             )}
           </div>
         ) : caption ? (
-          <p className="truncate text-[11px] text-muted-foreground">{caption}</p>
+          <p className="min-w-0 break-words text-[11px] leading-snug text-muted-foreground">
+            {caption}
+          </p>
         ) : (
           <div />
         )}

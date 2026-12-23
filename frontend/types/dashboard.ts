@@ -52,8 +52,32 @@ import type {
   OpportunityReport,
 } from "./intelligence";
 
+export interface ScoreSnapshot {
+  snapshot_date: string;
+  business_id: number;
+  score: number;
+  score_version: string;
+  coverage_key: string;
+  risk_count?: number | null;
+  source?: string;
+}
+
+export interface ScoreComparisonSummary {
+  comparable: boolean;
+  reason: string;
+  current_score?: number | null;
+  prior_score?: number | null;
+  delta_points?: number | null;
+  direction: "up" | "down" | "flat" | "none";
+  current_date?: string | null;
+  prior_date?: string | null;
+  score_version?: string;
+  is_stale?: boolean;
+}
+
 export interface IntelligenceResponse {
   generated_at: string;
+  score_version?: string;
   overall: IntelligenceOverall;
   analyzers: IntelligenceAnalyzer[];
   dna?: DNAPayload;
@@ -61,6 +85,8 @@ export interface IntelligenceResponse {
   readiness?: ReadinessReport;
   benchmark?: BenchmarkReport;
   opportunities?: OpportunityReport;
+  snapshots?: ScoreSnapshot[];
+  comparison?: ScoreComparisonSummary | null;
 }
 
 // --------------------------------------------------------------------------- //

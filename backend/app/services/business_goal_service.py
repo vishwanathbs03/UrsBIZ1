@@ -992,15 +992,28 @@ class BusinessGoalService:
                     achieved,
                 )
 
-            by_cust = defaultdict(int)
-            for t in txns:
-                key = t.customer_name or t.customer_id or "Anonymous"
-                by_cust[key] += 1
+            from app.repositories.sales_repository import SalesRepository
 
-            total_custs = len(by_cust)
-            repeats = sum(1 for cnt in by_cust.values() if cnt >= 2)
-            rate = round((repeats / total_custs) * 100.0, 1) if total_custs > 0 else 0.0
-
+            ins = SalesRepository(self.db).get_customer_insights(
+                goal.business_id,
+                start_date=window_start,
+                end_date=window_end,
+            )
+            rate_opt = ins.get("repeat_rate_pct")
+            elig_buyers = int(ins.get("eligible_buyers") or 0)
+            repeats = int(ins.get("repeat_customers") or 0)
+            if rate_opt is None or elig_buyers <= 0:
+                reason = (ins.get("repeat_rate_unavailable_reason") or "no_eligible_identified_buyers").replace("_", " ")
+                return (
+                    None,
+                    None,
+                    None,
+                    GoalDataAvailability.MISSING_DATA,
+                    f"Repeat customer rate unavailable: {reason}.",
+                    f"Customer Insights ({w_label}; {elig_buyers} eligible identified buyers)",
+                    False,
+                )
+            rate = float(rate_opt)
             pct, gap, achieved = self._compute_progress_math(
                 metric_key=metric_key,
                 baseline=goal.baseline_value,
@@ -1013,7 +1026,7 @@ class BusinessGoalService:
                 gap,
                 GoalDataAvailability.AVAILABLE,
                 None,
-                f"Customer Purchase Frequency ({repeats}/{total_custs} accounts with >=2 orders in {w_label})",
+                f"Customer Purchase Frequency ({repeats}/{elig_buyers} eligible buyers with >=2 distinct invoices in {w_label})",
                 achieved,
             )
 

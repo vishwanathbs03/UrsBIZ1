@@ -23,8 +23,9 @@
 
 "use client";
 
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useAuth } from "@/hooks/use-auth";
 import { ApiError } from "@/services/api-client";
 import {
   decisionService,
@@ -66,37 +67,52 @@ import { useAssistantMemory, topicForKind } from "./memory";
 // --------------------------------------------------------------------------- //
 
 function useTwinQuery() {
+  const { user } = useAuth();
+  const activeBusinessId = user?.active_business_id ?? null;
   return useQuery<TwinResponse>({
-    queryKey: queryKeys.twin(),
+    queryKey: queryKeys.twin(activeBusinessId),
     queryFn: () => twinService.compute(),
+    enabled: Boolean(user),
   });
 }
 
 function useRecommendationsQuery() {
+  const { user } = useAuth();
+  const activeBusinessId = user?.active_business_id ?? null;
   return useQuery<RecommendationsResponse>({
-    queryKey: queryKeys.recommendations(),
+    queryKey: queryKeys.recommendations(activeBusinessId),
     queryFn: () => recommendationsService.compute(),
+    enabled: Boolean(user),
   });
 }
 
 function useRoadmapQuery() {
+  const { user } = useAuth();
+  const activeBusinessId = user?.active_business_id ?? null;
   return useQuery<RoadmapResponse>({
-    queryKey: queryKeys.roadmap(),
+    queryKey: queryKeys.roadmap(activeBusinessId),
     queryFn: () => roadmapService.compute(),
+    enabled: Boolean(user),
   });
 }
 
 function useRulesQuery() {
+  const { user } = useAuth();
+  const activeBusinessId = user?.active_business_id ?? null;
   return useQuery<RulesResponse>({
-    queryKey: queryKeys.rules(),
+    queryKey: queryKeys.rules(activeBusinessId),
     queryFn: () => rulesService.compute(),
+    enabled: Boolean(user),
   });
 }
 
 function useDecisionQuery() {
+  const { user } = useAuth();
+  const activeBusinessId = user?.active_business_id ?? null;
   return useQuery<AIDecisionResponse>({
-    queryKey: queryKeys.decision(),
+    queryKey: queryKeys.decision(activeBusinessId),
     queryFn: () => decisionService.compute(),
+    enabled: Boolean(user),
     // AI Decision can legitimately 404 — tolerate it, surface
     // anything else. Mirrors useInsightsData.
     retry: (failureCount, error) => {
@@ -286,6 +302,11 @@ function nowIso(): string {
 // --------------------------------------------------------------------------- //
 
 export function useAssistantData(): UseAssistantDataResult {
+  const { user } = useAuth();
+  const activeBusinessId = user?.active_business_id ?? null;
+  const lastBusinessIdRef = useRef<number | null>(activeBusinessId);
+  const scopeEpochRef = useRef(0);
+
   const twin = useTwinQuery();
   const recommendations = useRecommendationsQuery();
   const roadmap = useRoadmapQuery();
@@ -496,8 +517,10 @@ export function useAssistantData(): UseAssistantDataResult {
         topic: topicForKind(kind),
         actionIds: [],
       });
-      // Use queueMicrotask so the user message renders first.
+      // Use queueMicrotask so the user message renders first, guarded against business switch.
+      const reqEpoch = scopeEpochRef.current;
       queueMicrotask(() => {
+        if (reqEpoch !== scopeEpochRef.current) return;
         const reply = buildReply(state.bundle, kind, userMsg.content);
         const assistantMsg: ChatMessage = {
           id: makeId("a"),
@@ -539,6 +562,23 @@ export function useAssistantData(): UseAssistantDataResult {
     setIsThinking(false);
     memory.forget();
   }, [memory]);
+
+  useEffect(() => {
+    const onSwitch = () => {
+      scopeEpochRef.current += 1;
+      clear();
+    };
+    window.addEventListener("ursbiz:business-changed", onSwitch);
+    return () => window.removeEventListener("ursbiz:business-changed", onSwitch);
+  }, [clear]);
+
+  useEffect(() => {
+    if (lastBusinessIdRef.current !== activeBusinessId) {
+      scopeEpochRef.current += 1;
+      clear();
+      lastBusinessIdRef.current = activeBusinessId;
+    }
+  }, [activeBusinessId, clear]);
 
   // ----------------------------------------------------------------- //
   // Smart follow-ups — derive from the most recent assistant message.

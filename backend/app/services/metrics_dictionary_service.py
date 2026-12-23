@@ -674,57 +674,64 @@ class MetricsDictionaryService:
         defn: MetricDefinition,
         valid_txs: list[SalesTransaction],
     ) -> MetricExplorerResult:
+        from app.repositories.sales_repository import SalesRepository
+
+        ins = SalesRepository(self.db).get_customer_insights(biz.id)
         has_data = len(valid_txs) > 0
-        cust_orders: dict[str, int] = {}
-        for t in valid_txs:
-            cname = t.customer_name or "Anonymous"
-            cust_orders[cname] = cust_orders.get(cname, 0) + 1
+        total_custs = int(ins.get("total_customers") or 0)
+        elig_buyers = int(ins.get("eligible_buyers") or 0)
+        repeat_custs = int(ins.get("repeat_customers") or 0)
+        rate_pct = ins.get("repeat_rate_pct")
+        unavail_reason = ins.get("repeat_rate_unavailable_reason")
 
-        total_custs = len(cust_orders)
-        repeat_custs = sum(1 for c, n in cust_orders.items() if n >= 2)
-
-        if has_data and total_custs > 0:
-            rate_pct = round((repeat_custs / total_custs) * 100.0, 2)
+        if has_data and elig_buyers > 0 and rate_pct is not None:
+            rate_val = round(float(rate_pct), 2)
             steps = [
                 CalculationStep(
                     step_number=1,
-                    step_title="Count Unique Customer Accounts",
-                    description=f"Identified {total_custs} unique customer accounts from {len(valid_txs)} transactions.",
-                    formula_snippet="N_total_cust = Count(distinct customer_name)",
-                    input_values={"total_customers": total_custs},
-                    output_value=total_custs,
+                    step_title="Count Eligible Identified Buyers",
+                    description=f"Identified {total_custs} buyer(s) ({elig_buyers} invoice-backed eligible) across {ins['distinct_invoices']} distinct invoice(s).",
+                    formula_snippet="N_eligible = Count(distinct identified buyer key with >=1 invoice_id)",
+                    input_values={"total_customers": total_custs, "eligible_buyers": elig_buyers},
+                    output_value=elig_buyers,
                 ),
                 CalculationStep(
                     step_number=2,
-                    step_title="Identify Returning Customers (Orders >= 2)",
-                    description=f"Found {repeat_custs} accounts with 2 or more purchase events.",
-                    formula_snippet="N_repeat = Count(customers where order_count >= 2)",
+                    step_title="Identify Returning Buyers (Distinct Invoices >= 2)",
+                    description=f"Found {repeat_custs} buyer(s) with 2 or more distinct invoices.",
+                    formula_snippet="N_repeat = Count(eligible buyers where distinct_invoices >= 2)",
                     input_values={"repeat_customers_count": repeat_custs},
                     output_value=repeat_custs,
                 ),
                 CalculationStep(
                     step_number=3,
                     step_title="Compute Repeat Rate Ratio",
-                    description=f"({repeat_custs} repeat buyers ÷ {total_custs} total buyers) × 100 = {rate_pct}%.",
-                    formula_snippet="Repeat Rate % = (N_repeat / N_total_cust) * 100",
-                    input_values={"N_repeat": repeat_custs, "N_total_cust": total_custs},
-                    output_value=f"{rate_pct}%",
+                    description=f"({repeat_custs} repeat buyers ÷ {elig_buyers} eligible buyers) × 100 = {rate_val}%.",
+                    formula_snippet="Repeat Rate % = (N_repeat / N_eligible) * 100",
+                    input_values={"N_repeat": repeat_custs, "N_eligible": elig_buyers},
+                    output_value=f"{rate_val}%",
                 ),
             ]
-            formatted_val = f"{rate_pct}%"
-            cur_val: float | None = rate_pct
+            formatted_val = f"{rate_val}%"
+            cur_val: float | None = rate_val
         else:
+            reason_txt = (unavail_reason or "no_eligible_identified_buyers").replace("_", " ")
             steps = [
                 CalculationStep(
                     step_number=1,
                     step_title="Customer Loyalty Data Check",
-                    description="No customer accounts or order records on file. Ingest sales files with customer identifiers to compute repeat customer rate.",
-                    formula_snippet="Repeat Rate % = (N_repeat / N_total_cust) * 100",
-                    input_values={"total_customers": 0, "repeat_customers": 0},
-                    output_value="Unavailable — no customer transaction history",
+                    description=f"Repeat customer rate is unavailable ({reason_txt}). Unidentified walk-ins and rows without invoice_id are excluded from the repeat-rate denominator.",
+                    formula_snippet="Repeat Rate % = (N_repeat / N_eligible) * 100 (null when N_eligible = 0)",
+                    input_values={
+                        "total_customers": total_custs,
+                        "eligible_buyers": elig_buyers,
+                        "repeat_customers": 0,
+                        "anonymous_walkin_transactions": int(ins.get("anonymous_walkin_transactions") or 0),
+                    },
+                    output_value=f"Unavailable — {reason_txt}",
                 )
             ]
-            formatted_val = "Unavailable — no customer transaction history"
+            formatted_val = f"Unavailable — {reason_txt}"
             cur_val = None
 
         return MetricExplorerResult(

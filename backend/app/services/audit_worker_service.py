@@ -14,15 +14,18 @@ import json
 import os
 import re
 import uuid
+from decimal import Decimal
 from datetime import datetime, timezone
 from typing import Any, Literal
 
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-from jose import JWTError, jwt
+import jwt
+from jwt.exceptions import InvalidAudienceError, PyJWTError
 from sqlalchemy import Engine, text
 
+from app.services.reversal_amount import InvalidJobPayload, encode_payload, read_payload, reversal_amount
 from app.services.audit_signing_service import (
     AuditSigningService,
     KMSProvider,
@@ -245,6 +248,7 @@ class AuditWorkerService:
                 audience=aud,
                 issuer=iss,
                 options={
+                    "require": ["exp", "iss", "aud", "sub"],
                     "verify_signature": True,
                     "verify_aud": True,
                     "verify_iss": True,
@@ -252,7 +256,10 @@ class AuditWorkerService:
                     "verify_nbf": True,
                 },
             )
-        except JWTError as e:
+        except InvalidAudienceError as e:
+            # Keep the application message stable when PyJWT changes its wording.
+            raise SecurityViolation("Invalid, expired, or untrusted user authentication token: Invalid audience") from e
+        except PyJWTError as e:
             raise SecurityViolation(f"Invalid, expired, or untrusted user authentication token: {e}") from e
 
         # Validate token type (reject refresh tokens used as access tokens)
@@ -314,7 +321,7 @@ class AuditWorkerService:
         allocation_type: Literal["AR", "AP"],
         business_id: int,
         allocation_id: int,
-        reversed_amount: float,
+        reversed_amount: Decimal | float | int | str,
         reason: str,
         auth_token: str,
         kms_provider: KMSProvider,
@@ -340,6 +347,7 @@ class AuditWorkerService:
         )
 
         # 2. Canonical Minor Units and Nonce
+        reversed_amount = reversal_amount(reversed_amount)
         amount_paise = AuditSigningService.decimal_to_paise(reversed_amount)
         nonce = (request_nonce or uuid.uuid4().hex).strip().lower()
 
@@ -426,62 +434,102 @@ class AuditWorkerService:
 
         norm_trans_id = transition_id.strip()
 
-        # Check for existing checkpoint (Idempotent query for completed checkpoints)
-        with worker_engine.connect() as conn:
-            existing_row = conn.execute(
-                text("""
-                    SELECT id, transition_id, business_id, canonical_version,
-                           checkpoint_signature_hex, checkpoint_digest_sha256,
-                           legacy_chain_head_digest, legacy_reversal_count,
-                           new_signing_key_id, transition_timestamp
-                    FROM public.audit_transition_checkpoints
-                    WHERE business_id = :b AND transition_id = :tid
-                """),
-                {"b": business_id, "tid": norm_trans_id},
-            ).fetchone()
+        # Check for existing checkpoint and read chain head in ONE consistent snapshot
+        # (REPEATABLE READ on PostgreSQL) so a concurrent commit between the two SELECTs
+        # cannot cause this worker to pair existing_row=None with a newly advanced head.
+        precheck_conn_ctx = (
+            worker_engine.connect().execution_options(isolation_level="REPEATABLE READ")
+            if worker_engine.dialect.name == "postgresql"
+            else worker_engine.connect()
+        )
+        with precheck_conn_ctx as conn:
+            with conn.begin():
+                existing_row = conn.execute(
+                    text("""
+                        SELECT id, transition_id, business_id, canonical_version,
+                               checkpoint_signature_hex, checkpoint_digest_sha256,
+                               legacy_chain_head_digest, legacy_reversal_count,
+                               new_signing_key_id, transition_timestamp
+                        FROM public.audit_transition_checkpoints
+                        WHERE business_id = :b AND transition_id = :tid
+                    """),
+                    {"b": business_id, "tid": norm_trans_id},
+                ).fetchone()
 
-            if existing_row:
-                chain_head = conn.execute(
-                    text("SELECT chain_head_digest FROM public.business_audit_chains WHERE business_id = :b"),
+                if existing_row:
+                    existing_key_id = existing_row[8]
+                    existing_ts = existing_row[9]
+                    existing_ts_utc = (
+                        existing_ts.astimezone(timezone.utc)
+                        if existing_ts.tzinfo is not None
+                        else existing_ts.replace(tzinfo=timezone.utc)
+                    ).replace(microsecond=0)
+                    if kms_provider.key_id != existing_key_id:
+                        raise ValueError(
+                            f"IDEMPOTENCY CONFLICT: transition_id '{norm_trans_id}' already exists "
+                            f"with a different signing key."
+                        )
+                    if checkpoint_timestamp is not None:
+                        requested_ts_utc = (
+                            checkpoint_timestamp.astimezone(timezone.utc)
+                            if checkpoint_timestamp.tzinfo is not None
+                            else checkpoint_timestamp.replace(tzinfo=timezone.utc)
+                        ).replace(microsecond=0)
+                        if requested_ts_utc != existing_ts_utc:
+                            raise ValueError(
+                                f"IDEMPOTENCY CONFLICT: transition_id '{norm_trans_id}' already exists "
+                                f"with a different checkpoint timestamp."
+                            )
+
+                    chain_head = conn.execute(
+                        text("SELECT chain_head_digest FROM public.business_audit_chains WHERE business_id = :b"),
+                        {"b": business_id},
+                    ).scalar_one_or_none()
+                    return {
+                        "id": existing_row[0],
+                        "status": "COMMITTED",
+                        "checkpoint_id": existing_row[0],
+                        "business_id": existing_row[2],
+                        "transition_id": existing_row[1],
+                        "canonical_payload_format": existing_row[3],
+                        "checkpoint_signature_hex": existing_row[4],
+                        "checkpoint_digest_sha256": existing_row[5],
+                        "legacy_chain_head_digest": existing_row[6],
+                        "legacy_reversal_count": existing_row[7],
+                        "signing_key_id": existing_key_id,
+                        "checkpoint_timestamp_iso": existing_ts_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                        "new_chain_head_digest": chain_head,
+                        "is_dry_run": False,
+                        "is_idempotent_replay": True,
+                    }
+
+                # 1. Read Current Chain Head (or compute Genesis) for Canonical Payload construction
+                chain_row = conn.execute(
+                    text("""
+                        SELECT chain_head_digest, reversal_count
+                        FROM public.business_audit_chains
+                        WHERE business_id = :b
+                    """),
                     {"b": business_id},
-                ).scalar_one_or_none()
-                return {
-                    "id": existing_row[0],
-                    "status": "COMMITTED",
-                    "checkpoint_id": existing_row[0],
-                    "business_id": existing_row[2],
-                    "transition_id": existing_row[1],
-                    "canonical_payload_format": existing_row[3],
-                    "checkpoint_signature_hex": existing_row[4],
-                    "checkpoint_digest_sha256": existing_row[5],
-                    "legacy_chain_head_digest": existing_row[6],
-                    "legacy_reversal_count": existing_row[7],
-                    "signing_key_id": existing_row[8],
-                    "checkpoint_timestamp_iso": existing_row[9].strftime("%Y-%m-%dT%H:%M:%SZ"),
-                    "new_chain_head_digest": chain_head,
-                    "is_dry_run": False,
-                    "is_idempotent_replay": True,
-                }
+                ).fetchone()
 
-            # 1. Read Current Chain Head (or compute Genesis) for Canonical Payload construction
-            chain_row = conn.execute(
-                text("""
-                    SELECT chain_head_digest, reversal_count 
-                    FROM public.business_audit_chains 
-                    WHERE business_id = :b
-                """),
-                {"b": business_id},
-            ).fetchone()
+                if chain_row:
+                    current_head, current_count = chain_row[0], chain_row[1]
+                else:
+                    # Genesis Anchor calculation
+                    genesis_bytes = f"URSBIZ_GENESIS_{business_id}".encode("utf-8")
+                    current_head = hashlib.sha256(genesis_bytes).hexdigest()
+                    current_count = 0
 
-            if chain_row:
-                current_head, current_count = chain_row[0], chain_row[1]
-            else:
-                # Genesis Anchor calculation
-                genesis_bytes = f"URSBIZ_GENESIS_{business_id}".encode("utf-8")
-                current_head = hashlib.sha256(genesis_bytes).hexdigest()
-                current_count = 0
-
-        now_utc = checkpoint_timestamp.replace(microsecond=0) if checkpoint_timestamp else datetime.now(timezone.utc).replace(microsecond=0)
+        now_utc = (
+            (
+                checkpoint_timestamp.astimezone(timezone.utc)
+                if checkpoint_timestamp.tzinfo is not None
+                else checkpoint_timestamp.replace(tzinfo=timezone.utc)
+            ).replace(microsecond=0)
+            if checkpoint_timestamp
+            else datetime.now(timezone.utc).replace(microsecond=0)
+        )
         ts_iso = now_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
 
         # 2. Build Canonical Payload
@@ -574,12 +622,14 @@ class AuditWorkerService:
         payload: dict[str, Any],
         worker_public_key_pem: str,
         app_engine: Engine,
+        actor_user_id: int | None = None,
     ) -> str:
         """FastAPI-side: Enqueues an audit worker job with envelope-encrypted auth context.
 
         Permissions: Executed strictly using app_engine (ursbiz_app).
         FastAPI cannot execute or claim jobs; it can only insert them.
         """
+        serialized_payload = encode_payload(job_type, payload)
         job_id = f"job_{uuid.uuid4().hex}"
         encrypted_context = WorkerContextEncryption.encrypt_envelope(
             plaintext=auth_token,
@@ -587,7 +637,25 @@ class AuditWorkerService:
         )
 
         with app_engine.connect() as conn:
+            schema_prefix = "public." if conn.dialect.name == "postgresql" else ""
             with conn.begin():
+                if actor_user_id is not None:
+                    # Verify actor is owner or active member before scheduling background work.
+                    auth_ok = conn.execute(
+                        text(f"""
+                            SELECT 1 FROM {schema_prefix}businesses b
+                            WHERE b.id = :b AND b.owner_id = :u
+                            UNION
+                            SELECT 1 FROM {schema_prefix}business_members m
+                            WHERE m.business_id = :b AND m.user_id = :u AND m.status = 'ACTIVE'
+                            LIMIT 1
+                        """),
+                        {"b": business_id, "u": actor_user_id},
+                    ).fetchone()
+                    if not auth_ok:
+                        raise SecurityViolation(
+                            f"Actor {actor_user_id} lacks active membership in business {business_id}."
+                        )
                 conn.execute(
                     text("""
                         INSERT INTO public.audit_worker_jobs (
@@ -606,11 +674,38 @@ class AuditWorkerService:
                         "jtype": job_type,
                         "ikey": idempotency_key,
                         "enc_ctx": encrypted_context,
-                        "payload": json.dumps(payload),
+                        "payload": serialized_payload,
                     },
                 )
 
         return job_id
+
+    @staticmethod
+    def _finish_claim(
+        worker_engine: Engine, *, row_id: int, job_id: str, owner: str,
+        attempt: int, status: Literal["PENDING", "FAILED", "COMPLETED"],
+        result: dict[str, Any] | None = None, error: str | None = None,
+    ) -> bool:
+        """A claim generation is never reused, even if the worker name is reused.
+
+        An expired worker can finish until another worker reclaims its job. The
+        conditional update arbitrates that race under the database's row lock.
+        """
+        with worker_engine.begin() as conn:
+            updated = conn.execute(
+                text("""
+                    UPDATE public.audit_worker_jobs
+                    SET status = :status, updated_at = NOW(),
+                        result_json = :result, error_message = :error
+                    WHERE id = :row_id AND job_id = :job_id AND status = 'CLAIMED'
+                      AND lease_owner = :owner AND attempts = :attempt
+                    RETURNING id
+                """),
+                {"row_id": row_id, "job_id": job_id, "owner": owner,
+                 "attempt": attempt, "status": status, "error": error,
+                 "result": json.dumps(result) if result is not None else None},
+            ).scalar_one_or_none()
+        return updated is not None
 
     @classmethod
     def claim_and_process_job(
@@ -632,16 +727,28 @@ class AuditWorkerService:
                 job_row = conn.execute(
                     text("""
                         SELECT id, job_id, business_id, job_type, idempotency_key,
-                               encrypted_auth_context, payload_json, attempts, max_attempts
+                               encrypted_auth_context, CAST(payload_json AS TEXT), attempts, max_attempts
                         FROM public.audit_worker_jobs
-                        WHERE status = 'PENDING' OR (status = 'CLAIMED' AND lease_expires_at < NOW())
-                        ORDER BY created_at
+                        WHERE attempts < max_attempts
+                          AND (status = 'PENDING' OR (status = 'CLAIMED' AND lease_expires_at < NOW()))
+                        ORDER BY created_at, id
                         FOR UPDATE SKIP LOCKED
                         LIMIT 1
                     """)
                 ).fetchone()
 
                 if not job_row:
+                    # We cannot infer whether an abandoned final attempt committed.
+                    # Leave its evidence alone for reconciliation. Never claim N+1.
+                    exhausted = conn.execute(text("""
+                        SELECT job_id FROM public.audit_worker_jobs
+                        WHERE attempts >= max_attempts AND
+                            (status = 'PENDING' OR (status = 'CLAIMED' AND lease_expires_at < NOW()))
+                        ORDER BY created_at, id LIMIT 1
+                    """)).scalar_one_or_none()
+                    if exhausted is not None:
+                        return {"job_id": exhausted, "status": "RECONCILIATION_REQUIRED",
+                                "acknowledged": False}
                     return None
 
                 job_db_id = job_row[0]
@@ -650,7 +757,7 @@ class AuditWorkerService:
                 job_type = job_row[3]
                 idempotency_key = job_row[4]
                 encrypted_ctx = job_row[5]
-                payload = job_row[6] if isinstance(job_row[6], dict) else json.loads(job_row[6])
+                raw_payload = job_row[6]
                 attempts = job_row[7] + 1
                 max_attempts = job_row[8]
 
@@ -676,6 +783,7 @@ class AuditWorkerService:
                 worker_private_key_pem=worker_private_key_pem,
             )
 
+            payload = read_payload(job_type, raw_payload)
             result: dict[str, Any] = {}
             if job_type in ("AR_REVERSAL", "AP_REVERSAL"):
                 alloc_type: Literal["AR", "AP"] = "AR" if job_type == "AR_REVERSAL" else "AP"
@@ -683,13 +791,14 @@ class AuditWorkerService:
                     allocation_type=alloc_type,
                     business_id=business_id,
                     allocation_id=payload["allocation_id"],
-                    reversed_amount=float(payload["reversed_amount"]),
+                    reversed_amount=payload["reversed_amount"],
                     reason=payload["reason"],
                     auth_token=auth_token,
                     kms_provider=kms_provider,
                     worker_engine=worker_engine,
                     idp_public_key_pem=idp_public_key_pem,
-                    request_nonce=payload.get("nonce"),
+                    request_nonce=(str(payload.get("nonce") or "").strip() or
+                                   hashlib.sha256(f"URSBIZ_OP:{idempotency_key}".encode("utf-8")).hexdigest()[:32]),
                 )
                 result = {"reversal_id": reversal_id, "status": "COMMITTED"}
             elif job_type == "TRANSITION_CHECKPOINT":
@@ -704,35 +813,34 @@ class AuditWorkerService:
             else:
                 raise ValueError(f"Unknown job_type: {job_type}")
 
-            # Mark COMPLETED
-            with worker_engine.connect() as conn:
-                with conn.begin():
-                    conn.execute(
-                        text("""
-                            UPDATE public.audit_worker_jobs
-                            SET status = 'COMPLETED',
-                                result_json = :res,
-                                updated_at = NOW()
-                            WHERE id = :id
-                        """),
-                        {"res": json.dumps(result), "id": job_db_id},
-                    )
+        except Exception as exc:
+            new_status: Literal["PENDING", "FAILED", "COMPLETED"] = (
+                "FAILED" if isinstance(exc, InvalidJobPayload) or attempts >= max_attempts else "PENDING"
+            )
+            # Do not store SQL bind parameters, tokens or signing material.
+            original = getattr(exc, "orig", exc)
+            detail = type(original).__name__
+            if getattr(original, "pgcode", None) == "42883":
+                procedure = {"AR_REVERSAL": "record_ar_allocation_reversal",
+                             "AP_REVERSAL": "record_ap_allocation_reversal",
+                             "TRANSITION_CHECKPOINT": "record_transition_checkpoint"}.get(job_type)
+                if procedure:
+                    detail += f" while calling {procedure}"
+            error: str | None = detail
+        else:
+            new_status = "COMPLETED"
+            error = None
 
-            return {"job_id": job_id, "status": "COMPLETED", "result": result}
-
-        except Exception as e:
-            # Mark FAILED or return to PENDING if attempts < max_attempts
-            new_status = "FAILED" if attempts >= max_attempts else "PENDING"
-            with worker_engine.connect() as conn:
-                with conn.begin():
-                    conn.execute(
-                        text("""
-                            UPDATE public.audit_worker_jobs
-                            SET status = :st,
-                                error_message = :err,
-                                updated_at = NOW()
-                            WHERE id = :id
-                        """),
-                        {"st": new_status, "err": str(e), "id": job_db_id},
-                    )
-            return {"job_id": job_id, "status": new_status, "error": str(e)}
+        # Keep acknowledgement failures outside the execution try/except. A
+        # failed acknowledgement must not be turned into a new failure write.
+        acknowledged = cls._finish_claim(
+            worker_engine, row_id=job_db_id, job_id=job_id, owner=lease_owner,
+            attempt=attempts, status=new_status,
+            result=result if new_status == "COMPLETED" else None, error=error,
+        )
+        if not acknowledged:
+            return {"job_id": job_id, "status": "STALE_CLAIM", "acknowledged": False,
+                    "lease_owner": lease_owner, "attempts": attempts}
+        if error is not None:
+            return {"job_id": job_id, "status": new_status, "error": error}
+        return {"job_id": job_id, "status": "COMPLETED", "result": result}

@@ -203,8 +203,12 @@ const STATUS_DESCRIPTION: Record<SchemeItem["eligibility_status"], string> = {
 };
 
 function SchemeCard({ scheme, onSelect }: { scheme: SchemeItem; onSelect: () => void }) {
-  const statusColor =
-    scheme.eligibility_status === "matching"
+  const isVerified = scheme.verified_status === "verified";
+  const statusColor = !isVerified
+    ? scheme.verified_status === "stale"
+      ? "bg-amber-500/10 text-amber-600 border-amber-500/20"
+      : "bg-muted text-muted-foreground border-border"
+    : scheme.eligibility_status === "matching"
       ? "bg-emerald-500/10 text-emerald-600 border-emerald-500/20"
       : scheme.eligibility_status === "partialMatch"
       ? "bg-amber-500/10 text-amber-600 border-amber-500/20"
@@ -219,18 +223,22 @@ function SchemeCard({ scheme, onSelect }: { scheme: SchemeItem; onSelect: () => 
               "inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-semibold uppercase tracking-wider",
               statusColor,
             )}
-            title={STATUS_DESCRIPTION[scheme.eligibility_status]}
+            title={
+              isVerified
+                ? STATUS_DESCRIPTION[scheme.eligibility_status]
+                : "Scheme details require verification on the official portal before relying on band matching."
+            }
           >
-            {scheme.eligibility_status === "matching" && <CheckCircle className="size-3" />}
-            {scheme.eligibility_status === "partialMatch" && <AlertCircle className="size-3" />}
-            {STATUS_LABEL[scheme.eligibility_status]}
+            {isVerified && scheme.eligibility_status === "matching" && <CheckCircle className="size-3" />}
+            {isVerified && scheme.eligibility_status === "partialMatch" && <AlertCircle className="size-3" />}
+            {isVerified ? STATUS_LABEL[scheme.eligibility_status] : "Check official criteria"}
           </span>
-          <span
+          {scheme.verified_status === "verified" && <span
             className="text-xs font-bold text-primary bg-primary/10 px-2 py-0.5 rounded-full"
             title="Matching score (0-100): a similarity read between your business profile and the official scheme's known industry / turnover band. Higher means a closer fit. It is not a decision of eligibility or approval — those are decided by the official authority."
           >
             {scheme.matching_score}% Match
-          </span>
+          </span>}
         </div>
 
         <div>
@@ -247,9 +255,29 @@ function SchemeCard({ scheme, onSelect }: { scheme: SchemeItem; onSelect: () => 
         <p className="text-[10px] uppercase tracking-wider text-muted-foreground">
           Authority: <span className="text-foreground/80 normal-case tracking-normal">{scheme.official_authority}</span>
         </p>
-        <p className="text-[10px] uppercase tracking-wider text-muted-foreground">
-          Last verified: <span className="text-foreground/80 normal-case tracking-normal">{scheme.last_verified}</span>
-        </p>
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] uppercase tracking-wider text-muted-foreground">
+          <span>
+            Last verified: <span className="text-foreground/80 normal-case tracking-normal">{scheme.last_verified}</span>
+          </span>
+          <span
+            className={cn(
+              "rounded px-1.5 py-0.5 font-semibold normal-case",
+              scheme.verified_status === "verified"
+                ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+                : scheme.verified_status === "stale"
+                ? "bg-amber-500/10 text-amber-600 dark:text-amber-400"
+                : "bg-rose-500/10 text-rose-600 dark:text-rose-400",
+            )}
+          >
+            {scheme.verified_status === "verified"
+              ? "Verified"
+              : scheme.verified_status === "stale"
+              ? "Stale — re-verify on portal"
+              : scheme.verified_status === "retired_pending_review"
+              ? "Retired pending review"
+              : "Unverified / Unknown"}
+          </span>
+        </div>
 
         {scheme.benefits && scheme.benefits.length > 0 && (
           <div className="rounded-lg bg-secondary/40 p-2.5 text-xs">
@@ -283,7 +311,7 @@ function SchemeCard({ scheme, onSelect }: { scheme: SchemeItem; onSelect: () => 
             method: "retrieved",
             inputs: [
               { label: "Industry", value: scheme.match_basis || scheme.category },
-              { label: "Match score", value: `${scheme.matching_score}%` },
+              { label: "Match score", value: scheme.verified_status === "verified" ? `${scheme.matching_score}%` : "Verification required" },
               { label: "Band", value: scheme.eligibility_status },
             ],
             calculationMethod:
@@ -344,7 +372,9 @@ function SchemeDetailModal({ scheme, onClose }: { scheme: SchemeItem; onClose: (
               Matching status
             </h4>
             <p className="text-muted-foreground leading-relaxed">
-              {STATUS_LABEL[scheme.eligibility_status]}: {STATUS_DESCRIPTION[scheme.eligibility_status]}
+              {scheme.verified_status === "verified"
+                ? `${STATUS_LABEL[scheme.eligibility_status]}: ${STATUS_DESCRIPTION[scheme.eligibility_status]}`
+                : "Check official criteria: This scheme entry is not currently verified against the live official portal, so band matching cannot be relied upon. Final eligibility is decided by the official authority."}
             </p>
             <p className="mt-1 text-[11px] text-muted-foreground">
               <span className="font-semibold">Match basis:</span> {scheme.match_basis}
@@ -408,9 +438,19 @@ function SchemeDetailModal({ scheme, onClose }: { scheme: SchemeItem; onClose: (
               </a>
             </p>
             <p className="mt-1">
+              <span className="font-semibold text-foreground">Scope:</span> {scheme.official_scope || "Central MSME (India)"}
+              {" • "}
+              <span className="font-semibold text-foreground">Effective:</span> {scheme.effective_date || "Per official circular"}
+            </p>
+            <p className="mt-1">
               <span className="font-semibold text-foreground">Last verified:</span> {scheme.last_verified}
-              {" "}
+              {" • "}
+              <span className="font-semibold text-foreground">Review due:</span> {scheme.review_date || "Pending"}
+              {" • "}
               <span className="font-semibold text-foreground">Status:</span> {scheme.verified_status}
+            </p>
+            <p className="mt-1">
+              <span className="font-semibold text-foreground">Owner:</span> {scheme.owner || "UrsBiz Policy Review"}
             </p>
           </div>
         </div>

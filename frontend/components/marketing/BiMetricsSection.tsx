@@ -17,35 +17,30 @@ export function BiMetricsSection() {
     {
       label: t("landing.biSection.healthLabel"),
       value: t("landing.biSection.healthValue"),
-      caption: "Established Band",
       icon: Sparkles,
       tone: "text-blue-600 bg-blue-500/10 border-blue-500/20",
     },
     {
       label: t("landing.biSection.revenueLabel"),
       value: t("landing.biSection.revenueValue"),
-      caption: "Verified Turnover",
       icon: DollarSign,
       tone: "text-emerald-600 bg-emerald-500/10 border-emerald-500/20",
     },
     {
       label: t("landing.biSection.growthLabel"),
       value: t("landing.biSection.growthValue"),
-      caption: "Trajectory",
       icon: TrendingUp,
       tone: "text-cyan-600 bg-cyan-500/10 border-cyan-500/20",
     },
     {
       label: t("landing.biSection.actionsLabel"),
       value: t("landing.biSection.actionsValue"),
-      caption: "Action Board",
       icon: KanbanSquare,
       tone: "text-amber-600 bg-amber-500/10 border-amber-500/20",
     },
     {
       label: t("landing.biSection.riskLabel"),
       value: t("landing.biSection.riskValue"),
-      caption: "Single-Supplier Flag",
       icon: AlertTriangle,
       tone: "text-rose-600 bg-rose-500/10 border-rose-500/20",
     },
@@ -91,9 +86,6 @@ export function BiMetricsSection() {
                   <div className="text-2xl sm:text-3xl font-black text-foreground tracking-tight">
                     {m.value}
                   </div>
-                  <span className="text-[11px] font-medium text-muted-foreground">
-                    {m.caption}
-                  </span>
                 </div>
               </div>
             );

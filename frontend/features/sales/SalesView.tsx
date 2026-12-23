@@ -22,6 +22,7 @@ import { MetricCard } from "@/components/common/MetricCard";
 import { Button } from "@/components/ui/button";
 import { LoadingSkeleton } from "@/components/common/LoadingSkeleton";
 import { EmptyState } from "@/components/common/EmptyState";
+import { useLanguage } from "@/context/language-context";
 import {
   salesService,
   type SalesSummaryResponse,
@@ -41,6 +42,7 @@ import { DemandForecastTab } from "./DemandForecastTab";
 type ActiveTab = "overview" | "customers" | "products" | "trends" | "forecasting" | "history";
 
 export function SalesView() {
+  const { dictionary: t } = useLanguage();
   const [activeTab, setActiveTab] = useState<ActiveTab>("overview");
   const [showWizard, setShowWizard] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -50,8 +52,13 @@ export function SalesView() {
   const [productInsights, setProductInsights] = useState<ProductInsightsResponse | null>(null);
   const [timeSeries, setTimeSeries] = useState<SalesTimeSeriesResponse | null>(null);
   const [uploads, setUploads] = useState<SalesUploadListItem[]>([]);
+  const [custStartDate, setCustStartDate] = useState("");
+  const [custEndDate, setCustEndDate] = useState("");
+  const [custFilterLoading, setCustFilterLoading] = useState(false);
+  const scopeEpochRef = React.useRef(0);
 
   const loadData = async () => {
+    const reqEpoch = scopeEpochRef.current;
     setLoading(true);
     try {
       const [sum, cust, prod, ts, upl] = await Promise.all([
@@ -61,21 +68,60 @@ export function SalesView() {
         salesService.getTimeSeries("monthly").catch(() => null),
         salesService.listUploads().catch(() => []),
       ]);
+      if (reqEpoch !== scopeEpochRef.current) return;
 
       setSummary(sum);
       setCustomerInsights(cust);
+      setCustStartDate("");
+      setCustEndDate("");
       setProductInsights(prod);
       setTimeSeries(ts);
       setUploads(upl || []);
     } catch (err) {
+      if (reqEpoch !== scopeEpochRef.current) return;
       console.error("Failed to load sales data:", err);
     } finally {
-      setLoading(false);
+      if (reqEpoch === scopeEpochRef.current) {
+        setLoading(false);
+      }
+    }
+  };
+
+  const applyCustomerDateFilter = async (nextStart: string, nextEnd: string) => {
+    const reqEpoch = scopeEpochRef.current;
+    setCustStartDate(nextStart);
+    setCustEndDate(nextEnd);
+    setCustFilterLoading(true);
+    try {
+      const cust = await salesService.getCustomerInsights({
+        startDate: nextStart || undefined,
+        endDate: nextEnd || undefined,
+      });
+      if (reqEpoch !== scopeEpochRef.current) return;
+      setCustomerInsights(cust);
+    } catch (err) {
+      if (reqEpoch !== scopeEpochRef.current) return;
+      console.error("Failed to filter customer insights:", err);
+    } finally {
+      if (reqEpoch === scopeEpochRef.current) {
+        setCustFilterLoading(false);
+      }
     }
   };
 
   useEffect(() => {
-    loadData();
+    void loadData();
+    const onBusinessChanged = () => {
+      scopeEpochRef.current += 1;
+      setSummary(null);
+      setCustomerInsights(null);
+      setProductInsights(null);
+      setTimeSeries(null);
+      setUploads([]);
+      void loadData();
+    };
+    window.addEventListener("ursbiz:business-changed", onBusinessChanged);
+    return () => window.removeEventListener("ursbiz:business-changed", onBusinessChanged);
   }, []);
 
   const handleUploadSuccess = () => {
@@ -245,13 +291,37 @@ export function SalesView() {
                   accentColor="blue"
                   caption={`${customerInsights?.repeat_customers || 0} repeat buyers`}
                 />
-                <MetricCard
-                  title="Repeat Buyer Rate"
-                  value={`${customerInsights?.repeat_rate_pct || 0}%`}
-                  icon={<UserCheck className="h-5 w-5 text-neon-amber" />}
-                  accentColor="amber"
-                  caption="Customer retention"
-                />
+                <div data-testid="sales-overview-repeat-rate">
+                  <MetricCard
+                    title={t.salesInsights.repeatRateOverviewTitle}
+                    value={
+                      typeof customerInsights?.repeat_rate_pct === "number" &&
+                      Number.isFinite(customerInsights.repeat_rate_pct)
+                        ? `${customerInsights.repeat_rate_pct}%`
+                        : t.salesInsights.unavailable
+                    }
+                    icon={<UserCheck className="h-5 w-5 text-neon-amber" />}
+                    accentColor="amber"
+                    caption={
+                      typeof customerInsights?.repeat_rate_pct === "number" &&
+                      Number.isFinite(customerInsights.repeat_rate_pct)
+                        ? customerInsights.repeat_rate_pct === 0
+                          ? t.salesInsights.zeroRepeatCaption.replace(
+                              "{eligible}",
+                              String(customerInsights.eligible_buyers ?? customerInsights.total_customers),
+                            )
+                          : t.salesInsights.eligibleCaption
+                              .replace("{repeat}", String(customerInsights.repeat_customers))
+                              .replace(
+                                "{eligible}",
+                                String(customerInsights.eligible_buyers ?? customerInsights.total_customers),
+                              )
+                        : customerInsights?.repeat_rate_unavailable_reason === "insufficient_order_identity"
+                        ? t.salesInsights.reasonNoInvoice
+                        : t.salesInsights.reasonNoEligible
+                    }
+                  />
+                </div>
               </div>
 
               {/* Quick Summary Grid */}
@@ -331,7 +401,64 @@ export function SalesView() {
           )}
 
           {/* TAB 2: Customer Intelligence */}
-          {activeTab === "customers" && <CustomerInsightsTab insights={customerInsights} />}
+          {activeTab === "customers" && (
+            <div className="space-y-4">
+              <div
+                data-testid="customer-date-filter"
+                className="flex flex-wrap items-end gap-3 rounded-xl border border-dark-border bg-dark-card p-3 text-xs"
+              >
+                <div className="flex flex-col gap-1">
+                  <label htmlFor="cust-start-date" className="text-[11px] font-medium text-dark-text-muted">
+                    Start Date
+                  </label>
+                  <input
+                    id="cust-start-date"
+                    data-testid="customer-filter-start"
+                    type="date"
+                    value={custStartDate}
+                    onChange={(e) => setCustStartDate(e.target.value)}
+                    className="rounded-md border border-dark-border bg-dark-bg px-2.5 py-1.5 text-xs text-dark-text-primary focus:border-neon-cyan focus:outline-none"
+                  />
+                </div>
+                <div className="flex flex-col gap-1">
+                  <label htmlFor="cust-end-date" className="text-[11px] font-medium text-dark-text-muted">
+                    End Date
+                  </label>
+                  <input
+                    id="cust-end-date"
+                    data-testid="customer-filter-end"
+                    type="date"
+                    value={custEndDate}
+                    onChange={(e) => setCustEndDate(e.target.value)}
+                    className="rounded-md border border-dark-border bg-dark-bg px-2.5 py-1.5 text-xs text-dark-text-primary focus:border-neon-cyan focus:outline-none"
+                  />
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={custFilterLoading}
+                  data-testid="customer-filter-apply"
+                  onClick={() => void applyCustomerDateFilter(custStartDate, custEndDate)}
+                  className="h-8 border-neon-cyan/40 text-xs text-neon-cyan hover:bg-neon-cyan/10"
+                >
+                  Apply Period
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  disabled={custFilterLoading || (!custStartDate && !custEndDate)}
+                  data-testid="customer-filter-reset"
+                  onClick={() => void applyCustomerDateFilter("", "")}
+                  className="h-8 text-xs text-dark-text-muted hover:text-dark-text-primary"
+                >
+                  All Dates
+                </Button>
+              </div>
+              <CustomerInsightsTab insights={customerInsights} />
+            </div>
+          )}
 
           {/* TAB 3: Product Insights */}
           {activeTab === "products" && <ProductInsightsTab insights={productInsights} />}

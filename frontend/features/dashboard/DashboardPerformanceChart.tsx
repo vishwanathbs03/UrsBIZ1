@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import { BarChart3, LineChart as LineIcon, ShieldCheck } from "lucide-react";
 import { ChartCard } from "@/components/common/ChartCard";
 import { RadarChart } from "@/components/dashboard/RadarChart";
@@ -14,49 +14,63 @@ interface DashboardPerformanceChartProps {
   intelligence?: IntelligenceResponse | null;
 }
 
+/**
+ * Operational Performance & Dated Snapshot Comparison (R19).
+ *
+ * - Never fabricates quarterly history or unsourced industry benchmark lines.
+ * - Plots trend line strictly from >= 2 comparable dated snapshots sharing the
+ *   same business_id, score_version, and coverage_key.
+ */
 export function DashboardPerformanceChart({ intelligence }: DashboardPerformanceChartProps) {
   const [viewMode, setViewMode] = useState<"radar" | "trend">("radar");
   const analyzers = intelligence?.analyzers || [];
 
-  // Map 8 analyzers to radar points
   const radarData = analyzers.map((a) => ({
     axis: a.title.replace(" Health", "").replace(" Management", ""),
     value: a.score,
   }));
 
-  // Trend line chart data across quarters
-  const trendLabels = ["Q1 Baseline", "Q2 Measured", "Q3 Projected", "Q4 Target"];
-  const overallScore = intelligence?.overall?.score || 60;
-  const trendSeries = [
-    {
-      label: "Health Trajectory",
-      values: [
-        Math.max(20, overallScore - 15),
-        overallScore,
-        Math.min(95, overallScore + 8),
-        Math.min(100, overallScore + 18),
+  const comparableSeries = useMemo(() => {
+    const raw = intelligence?.snapshots || [];
+    if (raw.length < 2) return null;
+    const latest = [...raw].sort((a, b) => a.snapshot_date.localeCompare(b.snapshot_date)).at(-1);
+    if (!latest) return null;
+
+    const matching = raw
+      .filter(
+        (s) =>
+          s.business_id === latest.business_id &&
+          s.score_version === latest.score_version &&
+          s.coverage_key === latest.coverage_key,
+      )
+      .sort((a, b) => a.snapshot_date.localeCompare(b.snapshot_date));
+
+    if (matching.length < 2) return null;
+    return {
+      labels: matching.map((s) => s.snapshot_date),
+      series: [
+        {
+          label: `Observed Score (${latest.score_version})`,
+          values: matching.map((s) => s.score),
+          color: "#3B82F6",
+        },
       ],
-      color: "#3B82F6",
-    },
-    {
-      label: "Industry Benchmark",
-      values: [62, 65, 68, 70],
-      color: "#64748B",
-      dashed: true,
-    },
-  ];
+      version: latest.score_version,
+      coverage: latest.coverage_key,
+    };
+  }, [intelligence?.snapshots]);
 
   return (
     <section
       aria-label="Business Performance & Maturity Insights"
       className="grid grid-cols-1 gap-6 lg:grid-cols-3"
     >
-      {/* 8-Dimension Radar / Trajectory Chart (2 cols) */}
+      {/* Operational Radar / Dated Snapshot Trend (2 cols) */}
       <div className="lg:col-span-2">
         <ChartCard
-          badge="Maturity Spectrum"
-          title="8-Lens Operational Maturity"
-          description="Deterministic index evaluating your digital twin across core operational dimensions."
+          badge="Readiness Spectrum"
+          title="Operational Maturity Lenses"
+          description="Deterministic profile-readiness index evaluated from entered business data."
           action={
             <div className="flex items-center gap-1 rounded-lg border border-border/80 bg-secondary/60 p-1">
               <Button
@@ -75,18 +89,19 @@ export function DashboardPerformanceChart({ intelligence }: DashboardPerformance
                 className="h-7 gap-1.5 px-2.5 text-xs"
               >
                 <LineIcon className="size-3.5" aria-hidden="true" />
-                <span>Trajectory</span>
+                <span>Snapshots</span>
               </Button>
             </div>
           }
           footer={
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-400">
-                <ShieldCheck className="size-3.5" aria-hidden="true" /> Verified by Deterministic
-                Engine
+                <ShieldCheck className="size-3.5" aria-hidden="true" /> Deterministic Rule Engine
               </span>
               <span className="text-[11px] text-muted-foreground">
-                All 8 pillars scaled from 0 (Critical) to 100 (Optimal)
+                {comparableSeries
+                  ? `Comparable snapshots (${comparableSeries.version} • ${comparableSeries.coverage})`
+                  : "Actual snapshots only — scenario targets live in What-If Simulator"}
               </span>
             </div>
           }
@@ -101,14 +116,22 @@ export function DashboardPerformanceChart({ intelligence }: DashboardPerformance
             <div className="w-full max-w-md py-2">
               <RadarChart data={radarData} ariaLabel="Operational performance radar" />
             </div>
-          ) : (
+          ) : comparableSeries ? (
             <div className="w-full py-2">
               <LineChart
-                labels={trendLabels}
-                series={trendSeries}
+                labels={comparableSeries.labels}
+                series={comparableSeries.series}
                 max={100}
-                ariaLabel="Operational trajectory over 4 quarters"
+                ariaLabel="Comparable dated health score snapshots"
               />
+            </div>
+          ) : (
+            <div className="flex flex-col items-center justify-center p-8 text-center text-muted-foreground space-y-2">
+              <p className="text-sm font-medium text-foreground">No comparable trend available yet</p>
+              <p className="max-w-md text-xs">
+                {intelligence?.comparison?.reason ||
+                  "At least two dated snapshots with matching score version and data coverage are required before drawing a trajectory. No historical quarters or benchmarks are estimated."}
+              </p>
             </div>
           )}
         </ChartCard>

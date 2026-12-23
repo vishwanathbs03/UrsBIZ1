@@ -1,0 +1,2 @@
+receipt_id,invoice_id,received_date,allocated_inr,already_in_opening_balance
+R-01,A-101,2026-12-11,12000,YES

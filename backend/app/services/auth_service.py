@@ -108,21 +108,30 @@ class AuthService:
             )
 
         if business_id is not None:
-            owned = self._business_repo.get_by_id_for_owner(
-                business_id=business_id, owner_id=user.id
-            )
-            if owned is None:
-                # Disambiguate "doesn't exist" (404) from "owned by
-                # someone else" (403). The boolean existence probe
-                # tells us which one we're in without leaking any
-                # other user's data.
-                if not self._business_repo.exists_any_owner(business_id):
-                    raise AuthError(
-                        f"No business with id={business_id}.",
-                        status.HTTP_404_NOT_FOUND,
-                    )
+            from app.models.business import Business
+            from app.models.collaboration import BusinessMember, MemberStatus
+
+            db = self._repo._db
+            biz = db.query(Business).filter(Business.id == business_id).first()
+            if biz is None:
                 raise AuthError(
-                    f"Business id={business_id} is not owned by this user.",
+                    f"No business with id={business_id}.",
+                    status.HTTP_404_NOT_FOUND,
+                )
+            is_owner = biz.owner_id == user.id
+            is_active_member = (
+                db.query(BusinessMember.id)
+                .filter(
+                    BusinessMember.business_id == business_id,
+                    BusinessMember.user_id == user.id,
+                    BusinessMember.status == MemberStatus.ACTIVE.value,
+                )
+                .first()
+                is not None
+            )
+            if not (is_owner or is_active_member):
+                raise AuthError(
+                    f"Business id={business_id} is not accessible to this user.",
                     status.HTTP_403_FORBIDDEN,
                 )
 

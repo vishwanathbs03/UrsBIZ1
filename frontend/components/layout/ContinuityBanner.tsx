@@ -47,8 +47,8 @@ export function ContinuityBanner() {
 
   const badge = isRuleEngine
     ? language === "kn"
-      ? "ಶೂನ್ಯ ಕಲ್ಪನೆ ಗ್ಯಾರಂಟಿ"
-      : "Zero Hallucination Guaranteed"
+      ? "ನಿರ್ಧಾರಾತ್ಮಕ ನಿಯಮ ಎಂಜಿನ್"
+      : "Deterministic Rules Only"
     : language === "kn"
       ? "ಸಂಗ್ರಹಿಸಿದ ಸ್ನ್ಯಾಪ್‌ಶಾಟ್"
       : "Cached Snapshot Active";

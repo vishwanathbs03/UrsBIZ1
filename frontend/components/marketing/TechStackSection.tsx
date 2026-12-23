@@ -1,4 +1,4 @@
-import { Code2, Cpu, Database, Layers, Server, Shield, Smartphone, Zap } from "lucide-react";
+import { Code2, Cpu, Database, Layers, Server, Shield, Zap } from "lucide-react";
 
 const techStack = [
   { name: "Next.js 15", category: "Frontend Framework", icon: Layers },

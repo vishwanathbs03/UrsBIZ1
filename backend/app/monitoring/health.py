@@ -19,8 +19,8 @@ The monitoring surface exposes four routes:
                               Docker use this to decide whether to
                               restart the container.
   * ``GET /health/ready``   — readiness probe. Returns 200 only when
-                              every downstream (database, knowledge
-                              catalog, AI engine) is reachable.
+                              database, knowledge and migrations are ready.
+                              AI outages mark the response degraded.
                               Returns 503 otherwise. Used by the
                               load-balancer / orchestrator to decide
                               whether to send traffic.
@@ -60,7 +60,9 @@ from app.utils.database import (
     EXPECTED_TABLES_AT_HEAD,
     SessionLocal,
     get_current_revision,
+    get_last_bootstrap_error,
     get_missing_tables,
+    resolve_expected_head_revision,
 )
 
 
@@ -86,23 +88,15 @@ def _uptime_seconds() -> float:
 
 
 def _probe_database() -> tuple[bool, str]:
-    """Run a single ``SELECT 1`` against the configured engine.
-
-    Uses a fresh session so the probe is independent of any pooled
-    state. A 1-second budget keeps a slow database from holding up
-    readiness decisions; failures report the error string for the
-    operator dashboard.
-    """
-    session = SessionLocal()
+    """Return a stable status without publishing database errors."""
     try:
-        session.execute(text("SELECT 1"))
-        DB_REACHABLE.set(1)
-        return True, "ok"
-    except Exception as exc:  # noqa: BLE001
+        with SessionLocal() as session:
+            session.execute(text("SELECT 1"))
+    except Exception:
         DB_REACHABLE.set(0)
-        return False, f"{type(exc).__name__}: {exc}"
-    finally:
-        session.close()
+        return False, "database_unavailable"
+    DB_REACHABLE.set(1)
+    return True, "ok"
 
 
 def _probe_knowledge() -> tuple[bool, str]:
@@ -121,9 +115,9 @@ def _probe_knowledge() -> tuple[bool, str]:
             return False, "empty"
         KNOWLEDGE_LOADED.set(1)
         return True, f"{n} articles"
-    except Exception as exc:  # noqa: BLE001
+    except Exception:  # noqa: BLE001
         KNOWLEDGE_LOADED.set(0)
-        return False, f"{type(exc).__name__}: {exc}"
+        return False, "knowledge_unavailable"
 
 
 def _probe_ai() -> tuple[bool, str]:
@@ -141,9 +135,9 @@ def _probe_ai() -> tuple[bool, str]:
         AIDecisionService  # noqa: B018 — import check
         AI_READY.set(1)
         return True, "ok"
-    except Exception as exc:  # noqa: BLE001
+    except Exception:  # noqa: BLE001
         AI_READY.set(0)
-        return False, f"{type(exc).__name__}: {exc}"
+        return False, "ai_unavailable"
 
 
 # --------------------------------------------------------------------------- #
@@ -227,26 +221,23 @@ def _aggregate_prometheus_metrics() -> dict[str, Any]:
 
 
 def _probe_migrations() -> tuple[bool, str, str, list[str]]:
-    """Return (ok, status, current_revision, missing_tables).
-
-    ok=True when the ``alembic_version`` table is present AND the
-    recorded revision matches ``EXPECTED_HEAD_REVISION`` AND every
-    expected table exists. A None current revision (no
-    alembic_version table) is reported as ``pending`` — the
-    lifespan handler will then call ``bootstrap_schema()`` to bring
-    the database forward.
-    """
+    """Return (ok, status, current_revision, missing_tables)."""
+    expected_head = EXPECTED_HEAD_REVISION
     try:
+        expected_head = resolve_expected_head_revision()
         current = get_current_revision()
         missing = get_missing_tables()
-    except Exception as exc:  # noqa: BLE001
-        return False, f"error: {type(exc).__name__}: {exc}", "", list(EXPECTED_TABLES_AT_HEAD)
+    except Exception:  # noqa: BLE001
+        return False, "migration_check_failed", "", list(EXPECTED_TABLES_AT_HEAD)
 
+    boot_err = get_last_bootstrap_error()
+    if boot_err:
+        return False, "bootstrap_failed", current or "", missing
     if current is None:
         return False, "pending", "", missing
-    if current == EXPECTED_HEAD_REVISION and not missing:
+    if current == expected_head and not missing:
         return True, "up_to_date", current, missing
-    detail = f"current={current} expected={EXPECTED_HEAD_REVISION}"
+    detail = f"current={current} expected={expected_head}"
     if missing:
         detail += f" missing_tables={missing}"
     return False, f"out_of_date ({detail})", current, missing
@@ -264,7 +255,8 @@ def _build_full_health() -> dict[str, Any]:
 
     metrics_summary = _aggregate_prometheus_metrics()
 
-    status_str = "ok" if (db_ok and mig_ok and ai_ok) else ("degraded" if (db_ok and mig_ok) else "down")
+    core_ready = db_ok and kn_ok and mig_ok
+    status_str = ("ok" if ai_ok else "degraded") if core_ready else "down"
 
     return {
         "status": status_str,
@@ -315,7 +307,7 @@ def health_live() -> dict[str, str]:
 
 @router.get("/health/ready")
 def health_ready(response: Response) -> dict[str, Any]:
-    """Readiness probe — every downstream is reachable."""
+    """Require core services and report AI degradation independently."""
     db_ok, db_detail = _probe_database()
     kn_ok, kn_detail = _probe_knowledge()
     ai_ok, ai_detail = _probe_ai()
@@ -324,6 +316,7 @@ def health_ready(response: Response) -> dict[str, Any]:
     # Phase 5 Resilience: Core readiness requires DB, schema, and knowledge.
     # A Gemini outage makes AI degraded but does NOT take down the core application.
     core_ready = db_ok and kn_ok and mig_ok
+    response.headers["Cache-Control"] = "no-store"
     response.status_code = (
         status.HTTP_200_OK if core_ready else status.HTTP_503_SERVICE_UNAVAILABLE
     )

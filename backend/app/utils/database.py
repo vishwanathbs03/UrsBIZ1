@@ -149,14 +149,41 @@ def safe_transaction(db: Session) -> Generator[Session, None, None]:
 # actually happened.
 _bootstrap_lock = threading.Lock()
 _bootstrap_done: set[str] = set()
+_last_bootstrap_error: str | None = None
 
 
-# Head revision baked into the codebase. Updated every time a new
-# migration is added. The bootstrap compares this against the
-# ``alembic_version`` row; a mismatch means the operator forgot
-# to run ``alembic upgrade head`` (or vice versa) and we attempt
-# to bring the DB forward.
-EXPECTED_HEAD_REVISION = "20261116_0003"
+def _locate_migrations_config() -> tuple[str, str]:
+    """Return (cfg_file_path, script_location) resolving from repo root or backend/."""
+    backend_root = Path(__file__).resolve().parents[2]
+    cfg_path = backend_root / "migrations.ini"
+    script_loc = backend_root / "migrations"
+    return str(cfg_path), str(script_loc)
+
+
+def resolve_expected_head_revision() -> str:
+    """Resolve the single canonical Alembic head revision directly from migration scripts."""
+    from alembic.config import Config
+    from alembic.script import ScriptDirectory
+
+    cfg_file, script_loc = _locate_migrations_config()
+    cfg = Config(cfg_file)
+    cfg.set_main_option("script_location", script_loc)
+    script = ScriptDirectory.from_config(cfg)
+    heads = script.get_heads()
+    if len(heads) != 1:
+        raise RuntimeError(
+            f"Expected single Alembic head revision, found {len(heads)}: {heads}"
+        )
+    return str(heads[0])
+
+
+def get_last_bootstrap_error() -> str | None:
+    """Return the latest schema bootstrap/migration failure reason, if any."""
+    return _last_bootstrap_error
+
+
+# Single source of truth derived dynamically from backend/migrations/versions.
+EXPECTED_HEAD_REVISION = resolve_expected_head_revision()
 
 # Tables that must exist for the schema to be considered
 # "complete" at the head revision. The list is a strict superset
@@ -221,6 +248,15 @@ EXPECTED_TABLES_AT_HEAD: tuple[str, ...] = (
     "vendor_allocation_reversals",
     "audit_transition_checkpoints",
     "audit_worker_jobs",
+    "cash_opening_balances",
+    "cash_obligations",
+    "invoice_review_states",
+    "payment_promises",
+    "cash_import_batches",
+    "receipt_allocation_events",
+    "follow_up_outcome_events",
+    "cash_control_events",
+    "cash_buyer_links",
 )
 
 
@@ -261,26 +297,11 @@ def _resolve_migration_url(default_url: str) -> str:
 def run_alembic_upgrade(target: str = "head", engine: Engine | None = None) -> None:
     """Run ``alembic upgrade`` programmatically against the
     module-level engine.
-
-    Importing ``alembic.command`` triggers configuration of the
-    alembic logging system, which in turn reads ``alembic.ini``.
-    We point it at ``migrations.ini`` (the project's config file)
-    so the same script location is honoured.
     """
     from alembic import command
     from alembic.config import Config
 
-    backend_root = Path(__file__).resolve().parents[2]
-    if Path("migrations.ini").exists():
-        cfg_file = "migrations.ini"
-        script_loc = "migrations"
-    elif Path("backend/migrations.ini").exists():
-        cfg_file = "backend/migrations.ini"
-        script_loc = "backend/migrations"
-    else:
-        cfg_file = str(backend_root / "migrations.ini")
-        script_loc = str(backend_root / "migrations")
-
+    cfg_file, script_loc = _locate_migrations_config()
     cfg = Config(cfg_file)
     cfg.set_main_option("script_location", script_loc)
     target_url = (
@@ -331,13 +352,16 @@ def bootstrap_schema(engine: Engine | None = None) -> bool:
     eng = engine or globals()["engine"]
     key = str(eng.url)
     with _bootstrap_lock:
+        global _last_bootstrap_error
         if key in _bootstrap_done:
             return False
 
+        expected_head = resolve_expected_head_revision()
         # Fast-path check before taking any session-level advisory lock so
         # serverless pooled connections (e.g. Neon PgBouncer) never touch
         # session locks once migrations are already up to date.
-        if get_current_revision(eng) == EXPECTED_HEAD_REVISION and not get_missing_tables(eng):
+        if get_current_revision(eng) == expected_head and not get_missing_tables(eng):
+            _last_bootstrap_error = None
             _bootstrap_done.add(key)
             return False
 
@@ -396,52 +420,52 @@ def bootstrap_schema(engine: Engine | None = None) -> bool:
 def _bootstrap_schema_inner(eng: Engine, _pg_lock_conn) -> bool:
     """Inner schema-bootstrap body.
 
-    Split out so the Postgres path can run it inside the same
-    connection that holds the ``pg_advisory_lock``. ``_pg_lock_conn``
-    is unused on the SQLite path; it carries the lock holder on the
-    Postgres path. Returns ``True`` when at least one migration /
-    repair was applied.
+    Never masks failed or partial migrations with implicit ``create_all`` DDL.
+    Any mismatch between executed Alembic state and expected head/tables raises
+    ``RuntimeError`` loudly and records ``_last_bootstrap_error``.
     """
+    global _last_bootstrap_error
+    expected_head = resolve_expected_head_revision()
     current = get_current_revision(eng)
     missing = get_missing_tables(eng)
-    if current == EXPECTED_HEAD_REVISION and not missing:
-        # No work to do, but record the per-URL done flag so
-        # subsequent workers on the same DB skip the probe.
+    if current == expected_head and not missing:
+        _last_bootstrap_error = None
         _bootstrap_done.add(str(eng.url))
         return False
 
-    if current == EXPECTED_HEAD_REVISION and missing:
-        # The alembic_version row says we are at head, but
-        # the actual schema is missing one or more tables.
-        # This is the "partial schema treated as complete"
-        # failure mode item 6 of the brief describes. The
-        # migration history will not re-apply because the
-        # recorded revision matches the head, so the only
-        # safe way to repair is ``Base.metadata.create_all``,
-        # which is idempotent (``CREATE TABLE IF NOT
-        # EXISTS`` is the default for create_all) and only
-        # emits DDL for tables that are not present.
-        logger.warning(
-            "bootstrap_schema: partial schema detected — running create_all to repair: missing=%s",
-            missing,
+    if current == expected_head and missing:
+        err = (
+            f"Partial schema detected at head {expected_head}: missing tables {missing}. "
+            "Refusing to silently synthesize tables without executed migrations."
         )
-        Base.metadata.create_all(eng)
-        _bootstrap_done.add(str(eng.url))
-        return True
+        _last_bootstrap_error = err
+        logger.error("bootstrap_schema: %s", err)
+        raise RuntimeError(err)
 
     logger.warning(
         "bootstrap_schema: current=%s expected=%s missing_tables=%s — running alembic upgrade",
         current or "<none>",
-        EXPECTED_HEAD_REVISION,
+        expected_head,
         missing or "[]",
     )
-    run_alembic_upgrade("head", engine=eng)
+    try:
+        run_alembic_upgrade("head", engine=eng)
+    except Exception as exc:
+        _last_bootstrap_error = f"{type(exc).__name__}: {exc}"
+        logger.exception("bootstrap_schema: alembic upgrade head failed: %s", _last_bootstrap_error)
+        raise
+
+    after = get_current_revision(eng)
     still_missing = get_missing_tables(eng)
-    if still_missing:
-        logger.warning(
-            "bootstrap_schema: creating remaining ORM tables after migration: missing=%s",
-            still_missing,
+    if after != expected_head or still_missing:
+        err = (
+            f"Schema migration verification failed after upgrade: "
+            f"current={after!r} expected={expected_head!r} missing_tables={still_missing}"
         )
-        Base.metadata.create_all(eng)
+        _last_bootstrap_error = err
+        logger.error("bootstrap_schema: %s", err)
+        raise RuntimeError(err)
+
+    _last_bootstrap_error = None
     _bootstrap_done.add(str(eng.url))
     return True

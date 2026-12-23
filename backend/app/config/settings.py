@@ -81,7 +81,6 @@ class Settings(BaseSettings):
     # binaries.
     ai_model: str = "gemini-2.0-flash"
     ai_request_timeout_seconds: float = 180.0
-    ai_hard_call_timeout_seconds: float = 240.0
 
     ai_require_schema: bool = True
 
@@ -281,7 +280,7 @@ class Settings(BaseSettings):
 
     @property
     def is_production(self) -> bool:
-        return self.app_env.lower() == "production"
+        return self.app_env.strip().lower() == "production"
 
     @property
     def cookie_name(self) -> str:
@@ -363,3 +362,43 @@ def validate_security_settings(settings: Settings) -> list[str]:
         warnings.append("Rate-limit values are non-positive — limiter is effectively off")
 
     return warnings
+
+def require_production_configuration(settings: Settings) -> None:
+    """Stop before schema bootstrap if production is running with development defaults."""
+    if not settings.is_production:
+        return
+    from urllib.parse import urlsplit
+
+    def https_origin(value: str) -> bool:
+        try:
+            parts = urlsplit(value)
+            return bool(
+                parts.scheme == "https" and parts.hostname and parts.port != 0
+                and not parts.username and not parts.password and not parts.path
+                and not parts.query and not parts.fragment and "*" not in value
+                and not any(c.isspace() for c in value)
+            )
+        except ValueError:
+            return False
+
+    invalid = []
+    for key, value in (("JWT_SECRET_KEY", settings.jwt_secret_key),
+                       ("CONNECTOR_ENCRYPTION_KEY", settings.connector_encryption_key)):
+        if len(value.strip()) < 32 or value.strip().lower().startswith(("change-me", "change_me")):
+            invalid.append(key)
+    if settings.jwt_secret_key.strip() == settings.connector_encryption_key.strip():
+        invalid.append("separate authentication and connector secrets")
+    if not settings.database_url.startswith(("postgresql://", "postgresql+psycopg2://")):
+        invalid.append("DATABASE_URL")
+    if settings.app_debug:
+        invalid.append("APP_DEBUG")
+    if not settings.cookie_secure or not settings.cookie_httponly:
+        invalid.append("COOKIE_SECURE and COOKIE_HTTPONLY")
+    if not settings.cors_origins_list or not all(https_origin(o) for o in settings.cors_origins_list):
+        invalid.append("CORS_ORIGINS")
+    if not settings.security_headers_enabled or not settings.rate_limit_enabled:
+        invalid.append("SECURITY_HEADERS_ENABLED and RATE_LIMIT_ENABLED")
+    if any("KMS" in warning and warning.startswith("CRITICAL") for warning in validate_security_settings(settings)):
+        invalid.append("KMS settings")
+    if invalid:
+        raise RuntimeError("Production settings need review. Check " + ", ".join(invalid))

@@ -418,50 +418,60 @@ class AssistantProviderService:
         )
         dispatch_outcome: _DispatchOutcome | None = None
         adaptive_answer = None
+        is_general_edu = False
+        is_ambiguous = False
+        suppress_private = False
         chosen = provider or self._factory.build()
         try:
+            from app.services.ai.reasoning.question_understanding import (
+                needs_context_clarification,
+            )
+
             question_understanding = understand_question(
                 user_prompt, context
             )
-            # Stage 4 — call the reasoning engine's plan()
-            # with the AI-1 kwarg. The legacy 2-kwarg
-            # signature is preserved (the keyword is optional
-            # in BusinessReasoningEngine.plan) but custom
-            # TrackingEngine subclasses in the tests may
-            # not have updated their signature. We try
-            # with the kwarg first, fall back to the legacy
-            # call if the engine rejects it.
-            try:
-                reasoning_plan = self._reasoning_engine.plan(
-                    user_prompt=user_prompt,
-                    context=context,
-                    question_understanding=question_understanding,
+            is_general_edu = bool(
+                is_purely_educational(user_prompt)
+                and not getattr(
+                    question_understanding, "is_business_specific", True
                 )
-            except TypeError:
-                reasoning_plan = self._reasoning_engine.plan(
-                    user_prompt=user_prompt,
-                    context=context,
-                )
-            registry = EvidenceRegistry(context)
-            ranked_evidence = self._evidence_retriever.rank(
-                context=context,
-                registry=registry,
-                reasoning_plan=reasoning_plan,
             )
-            # Stage 5 — dispatch deterministic tools. The
-            # dispatcher returns stubs by default for any
-            # engine the layer hasn't wired in. SPRINT AI-2:
-            # ``self._tool_dispatcher`` is the dispatcher
-            # passed in via the constructor (or a default
-            # stub-only dispatcher when no kwarg was given).
-            # SPRINT AI-13 — use ``dispatch_with_plan`` so the
-            # production path emits the ToolPlan +
-            # StructuredToolEnvelope + ToolExecutionTrace
-            # bundle. The legacy ``.dispatch`` is a thin wrapper
-            # over ``dispatch_with_plan``; the live cutover
-            # means we read plan / envelopes / traces from
-            # the same outcome.
-            if not isinstance(chosen, DeterministicFallbackProvider) and getattr(chosen, "name", "") != "deterministic-fallback":
+            is_ambiguous = bool(
+                not is_general_edu
+                and needs_context_clarification(user_prompt, context)
+            )
+            suppress_private = is_general_edu or is_ambiguous
+            if not suppress_private:
+                # Stage 4 — call the reasoning engine's plan()
+                # with the AI-1 kwarg. The legacy 2-kwarg
+                # signature is preserved (the keyword is optional
+                # in BusinessReasoningEngine.plan) but custom
+                # TrackingEngine subclasses in the tests may
+                # not have updated their signature. We try
+                # with the kwarg first, fall back to the legacy
+                # call if the engine rejects it.
+                try:
+                    reasoning_plan = self._reasoning_engine.plan(
+                        user_prompt=user_prompt,
+                        context=context,
+                        question_understanding=question_understanding,
+                    )
+                except TypeError:
+                    reasoning_plan = self._reasoning_engine.plan(
+                        user_prompt=user_prompt,
+                        context=context,
+                    )
+                registry = EvidenceRegistry(context)
+                ranked_evidence = self._evidence_retriever.rank(
+                    context=context,
+                    registry=registry,
+                    reasoning_plan=reasoning_plan,
+                )
+                # Stage 5 — dispatch deterministic tools for business prompts
+                # (standalone educational and clarification prompts are excluded
+                # above via ``suppress_private``). Running on business prompts
+                # regardless of provider keeps ``structured_tool_envelopes``
+                # populated on the deterministic fallback path (AI-18/AI-19).
                 dispatch_outcome = self._tool_dispatcher.dispatch_with_plan(
                     owner_id=owner_id,
                     question_understanding=question_understanding,
@@ -469,9 +479,6 @@ class AssistantProviderService:
                     context=context,
                 )
                 tool_results = dispatch_outcome.results
-            else:
-                dispatch_outcome = None
-                tool_results = ()
         except Exception as exc:  # noqa: BLE001
             logger.warning(
                 "[service] AI-1 universal-assistant layers failed; "
@@ -483,34 +490,66 @@ class AssistantProviderService:
             ranked_evidence = None
             dispatch_outcome = None
             tool_results = ()
+            is_general_edu = False
+            is_ambiguous = False
+            suppress_private = False
 
         # AI-1 — internal ``_effective_mode``. The wire
         # ``mode`` is the user's selection (always). The
         # internal ``_effective_mode`` flips to ``"open"``
-        # only when the prompt is purely educational AND
-        # not business-specific — so the LLM is not forced
-        # through the evidence registry for definitions or
-        # explanations that have nothing to do with the
-        # user's profile. The trust label uses the wire
-        # ``mode`` (the user always sees their pick).
+        # when the prompt is purely educational AND not
+        # business-specific (or requires clarification before
+        # consulting private records) — so private business
+        # context, IDs, evidence, and unrelated history are
+        # never sent outbound on the general answer path.
         effective_mode: Mode = mode
-        try:
-            if mode == "grounded" and is_purely_educational(user_prompt):
-                if not getattr(
-                    question_understanding, "is_business_specific", True
-                ):
-                    effective_mode = "open"
-        except Exception:  # noqa: BLE001
-            effective_mode = mode
+        if suppress_private:
+            effective_mode = "open"
+        else:
+            try:
+                if mode == "grounded" and is_purely_educational(user_prompt):
+                    if not getattr(
+                        question_understanding, "is_business_specific", True
+                    ):
+                        effective_mode = "open"
+            except Exception:  # noqa: BLE001
+                effective_mode = mode
+
+        if suppress_private:
+            from app.services.ai.providers.base import (
+                AssistantContext,
+                AssistantContextDna,
+            )
+
+            outbound_context = AssistantContext(
+                business_id=0,
+                overall_business_score=0,
+                band="unknown",
+                dna=AssistantContextDna(
+                    archetype_key="",
+                    archetype_title="",
+                    match_score=0,
+                ),
+            )
+            outbound_history: tuple[AssistantTurn, ...] = ()
+            outbound_knowledge = None
+            outbound_plan = None
+            outbound_evidence = None
+        else:
+            outbound_context = context
+            outbound_history = history
+            outbound_knowledge = knowledge
+            outbound_plan = reasoning_plan
+            outbound_evidence = ranked_evidence
 
         request = self._prompt_builder.build(
-            context=context,
+            context=outbound_context,
             user_prompt=user_prompt,
-            history=history,
-            knowledge=knowledge,
+            history=outbound_history,
+            knowledge=outbound_knowledge,
             mode=effective_mode,
-            reasoning_plan=reasoning_plan,
-            ranked_evidence=ranked_evidence,
+            reasoning_plan=outbound_plan,
+            ranked_evidence=outbound_evidence,
             language=language,
         )
 

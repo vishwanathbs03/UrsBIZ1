@@ -272,7 +272,7 @@ class ScenarioSimulationRequest(BaseModel):
 
     model_config = ConfigDict(extra="ignore")
 
-    sales_growth_pct: float = Field(0.0, ge=-50.0, le=100.0, description="Hypothetical % change in monthly sales")
+    sales_growth_pct: float = Field(0.0, ge=-50.0, le=100.0, description="Hypothetical % change in sales")
     repeat_customer_rate_improvement_pct: float = Field(
         0.0, ge=0.0, le=50.0, description="Hypothetical % improvement in repeat customer revenue"
     )
@@ -282,6 +282,22 @@ class ScenarioSimulationRequest(BaseModel):
     concentration_reduction_pct: float = Field(
         0.0, ge=0.0, le=50.0, description="Hypothetical % reduction in top-customer dependency"
     )
+    # Explicit optional assumptions — NEVER invented automatically when omitted.
+    assumed_baseline_revenue_inr: Optional[float] = Field(
+        None, ge=0.0, description="Explicit hypothetical baseline revenue when observed & declared revenue are absent."
+    )
+    assumed_repeat_rate_pct: Optional[float] = Field(
+        None, ge=0.0, le=100.0, description="Explicit hypothetical repeat customer rate % when unknown."
+    )
+    assumed_monthly_expense_inr: Optional[float] = Field(
+        None, ge=0.0, description="Explicit hypothetical operating expenses (INR) when unledgered."
+    )
+    assumed_gross_margin_pct: Optional[float] = Field(
+        None, ge=0.0, le=100.0, description="Explicit hypothetical gross margin % when COGS is absent."
+    )
+    assumed_concentration_pct: Optional[float] = Field(
+        None, ge=0.0, le=100.0, description="Explicit hypothetical top-3 customer share % when customer ledger is absent."
+    )
 
 
 class ScenarioMetricResult(BaseModel):
@@ -290,11 +306,13 @@ class ScenarioMetricResult(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     metric_name: str
-    baseline_value: float
-    projected_value: float
-    delta_value: float
+    baseline_value: Optional[float] = None
+    projected_value: Optional[float] = None
+    delta_value: Optional[float] = None
     unit: str
     formula_explanation: str
+    status: str = "computed"  # "computed" | "missing_input" | "assumed"
+    is_assumption: bool = False
 
 
 class ScenarioSimulationResponse(BaseModel):
@@ -302,9 +320,15 @@ class ScenarioSimulationResponse(BaseModel):
 
     model_config = ConfigDict(extra="ignore")
 
-    baseline_revenue: float
-    projected_revenue: float
-    estimated_gross_profit_change: float
+    status: str = "ok"  # "ok" | "missing_inputs"
+    baseline_revenue: Optional[float] = None
+    projected_revenue: Optional[float] = None
+    estimated_gross_profit_change: Optional[float] = None
+    coverage_days_inclusive: Optional[int] = None
+    elapsed_days: Optional[int] = None
+    is_partial_period: bool = False
+    missing_inputs: list[str] = Field(default_factory=list)
+    explicit_assumptions_used: list[str] = Field(default_factory=list)
     metrics: list[ScenarioMetricResult] = Field(default_factory=list)
     key_takeaways: list[str] = Field(default_factory=list)
     projection_disclaimer: str = (

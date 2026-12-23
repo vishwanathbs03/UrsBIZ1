@@ -75,7 +75,8 @@ export const ExecutiveHeader: React.FC<ExecutiveHeaderProps> = ({ twin, intellig
     const ws = weakest?.title
       ? `${weakest.title.toLowerCase()} is currently your biggest improvement opportunity`
       : "all dimensions are tracked";
-    statement = `Your business is in a ${level} position, but ${ws}.`;
+    const article = /^[aeiou]/i.test(level) ? "an" : "a";
+    statement = `Your business is in ${article} ${level} position, but ${ws}.`;
   } else {
     statement = "Complete your business profile to surface your health statement.";
   }
@@ -100,7 +101,7 @@ export const ExecutiveHeader: React.FC<ExecutiveHeaderProps> = ({ twin, intellig
               {todayLabel()}
             </span>
             <span>•</span>
-            <span className="inline-flex items-center gap-1 font-semibold text-emerald-400">
+            <span className="inline-flex items-center gap-1 font-semibold text-emerald-600 dark:text-emerald-400">
               <ShieldCheck className="size-3.5" aria-hidden="true" /> Deterministic rule engine
             </span>
             {industry && (
@@ -125,13 +126,13 @@ export const ExecutiveHeader: React.FC<ExecutiveHeaderProps> = ({ twin, intellig
           {strongest && score != null && (
             <div className="mt-1 flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
               <span className="inline-flex items-center gap-1.5">
-                <TrendingUp className="size-3.5 text-emerald-400" aria-hidden="true" />
+                <TrendingUp className="size-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
                 Strongest: <strong className="text-foreground">{strongest.title}</strong> (
                 {strongest.score}/100)
               </span>
-              {weakest && (
+              {weakest && weakest.key !== strongest.key && (
                 <span className="inline-flex items-center gap-1.5">
-                  <Sparkles className="size-3.5 text-amber-400" aria-hidden="true" />
+                  <Sparkles className="size-3.5 text-amber-600 dark:text-amber-400" aria-hidden="true" />
                   To improve: <strong className="text-foreground">{weakest.title}</strong> (
                   {weakest.score}/100)
                 </span>
@@ -151,7 +152,7 @@ export const ExecutiveHeader: React.FC<ExecutiveHeaderProps> = ({ twin, intellig
               <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
                 Health
               </span>
-              <span className="text-sm font-bold text-accent">{level}</span>
+              <span className="text-sm font-bold text-primary">{level}</span>
             </div>
           </div>
         )}

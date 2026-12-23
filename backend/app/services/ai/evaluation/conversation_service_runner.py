@@ -81,6 +81,7 @@ class _SessionRow:
     __slots__ = (
         "id",
         "owner_id",
+        "business_id",
         "title",
         "summary",
         "last_model",
@@ -96,6 +97,7 @@ class _SessionRow:
         *,
         id: int,
         owner_id: int,
+        business_id: int | None = None,
         title: str = "",
         summary: str = "",
         last_model: str = "",
@@ -107,6 +109,7 @@ class _SessionRow:
     ) -> None:
         self.id = id
         self.owner_id = owner_id
+        self.business_id = business_id
         self.title = title
         self.summary = summary
         self.last_model = last_model
@@ -233,30 +236,53 @@ class _InMemoryChatSession:
     # ---- Sessions ---------------------------------------------------- #
 
     def create_session(
-        self, *, owner_id: int, title: str = ""
+        self, *, owner_id: int, title: str = "", business_id: int | None = None
     ) -> _SessionRow:
         sid = self._next_session_id
         self._next_session_id += 1
         session = _SessionRow(
             id=sid,
             owner_id=owner_id,
+            business_id=business_id,
             title=title,
         )
         self._sessions[(owner_id, sid)] = session
         return session
 
     def get_session(
-        self, *, owner_id: int, session_id: int
+        self,
+        *,
+        owner_id: int,
+        session_id: int,
+        business_id: int | None = None,
+        strict_business_scope: bool = False,
     ) -> _SessionRow | None:
-        return self._sessions.get((owner_id, session_id))
+        session = self._sessions.get((owner_id, session_id))
+        if session is None:
+            return None
+        if business_id is not None and session.business_id != business_id:
+            return None
+        if business_id is None and strict_business_scope and session.business_id is not None:
+            return None
+        return session
 
     def list_sessions(
-        self, *, owner_id: int
+        self,
+        *,
+        owner_id: int,
+        business_id: int | None = None,
+        strict_business_scope: bool = False,
     ) -> list[_SessionRow]:
-        return [
-            s for (o, _), s in self._sessions.items()
-            if o == owner_id
-        ]
+        out: list[_SessionRow] = []
+        for (o, _), s in self._sessions.items():
+            if o != owner_id:
+                continue
+            if business_id is not None and s.business_id != business_id:
+                continue
+            if business_id is None and strict_business_scope and s.business_id is not None:
+                continue
+            out.append(s)
+        return out
 
     def delete_session(
         self, *, owner_id: int, session_id: int

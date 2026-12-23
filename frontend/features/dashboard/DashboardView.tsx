@@ -27,12 +27,13 @@
 import React from "react";
 import Link from "next/link";
 import { ArrowRight } from "lucide-react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useAuth } from "@/hooks/use-auth";
+import { queryKeys } from "@/lib/query-keys";
 import { useAssistantData } from "@/features/assistant/use-assistant-data";
 import { useTwinQuery } from "@/features/analytics/use-analytics-data";
 import { useIntelligence } from "@/hooks/useIntelligence";
 import { schemesService } from "@/services/schemes-service";
-import { intelligenceService } from "@/services/intelligence-service";
 import { recommendationsService } from "@/services/recommendations-service";
 
 import { Button } from "@/components/ui/button";
@@ -54,8 +55,25 @@ import { GovernmentOpportunityCard } from "./command-center/GovernmentOpportunit
 import { DashboardKpiCards } from "./DashboardKpiCards";
 import { DashboardPerformanceChart } from "./DashboardPerformanceChart";
 import { DashboardAssistantSpotlight } from "./DashboardAssistantSpotlight";
+import { WeeklyCashReviewCard } from "./WeeklyCashReviewCard";
 
 export function DashboardView() {
+  const { user } = useAuth();
+  const queryClient = useQueryClient();
+  const activeBusinessId = user?.active_business_id ?? null;
+
+  React.useEffect(() => {
+    const onSwitch = () => {
+      void queryClient.cancelQueries({ predicate: (q) => q.queryKey[0] !== "auth" });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.twin() });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.intelligenceFull() });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.governmentSchemes() });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.dashboardRecommendations() });
+    };
+    window.addEventListener("ursbiz:business-changed", onSwitch);
+    return () => window.removeEventListener("ursbiz:business-changed", onSwitch);
+  }, [queryClient]);
+
   // We compose from the same hook the existing assistant uses.
   // The bundled hook gives us twin + recommendations; we add a
   // direct fetch for intelligence and schemes so the dashboard
@@ -64,40 +82,63 @@ export function DashboardView() {
   const twinQuery = useTwinQuery();
   const intelligenceQuery = useIntelligence();
   const schemesQuery = useQuery({
-    queryKey: ["government-schemes"],
+    queryKey: queryKeys.governmentSchemes(activeBusinessId),
     queryFn: () => schemesService.getSchemes(),
+    enabled: Boolean(user),
     staleTime: 1000 * 60 * 5,
     retry: 1,
   });
   const recommendationsQuery = useQuery({
-    queryKey: ["dashboard-recommendations"],
+    queryKey: queryKeys.dashboardRecommendations(activeBusinessId),
     queryFn: () => recommendationsService.compute(),
+    enabled: Boolean(user),
     staleTime: 1000 * 60 * 5,
     retry: 1,
   });
 
   // Resolve the bundled payloads (prefer the assistant bundle when
-  // ready, fall back to per-endpoint fetches).
+  // ready, fall back to per-endpoint fetches). Never render a prior
+  // business's header/KPI payload after active_business_id switches.
   const assistantReady = assistant.state.status === "ready" ? assistant.state : null;
-  const twin = (assistantReady?.bundle?.twin as any) ?? twinQuery.data ?? null;
-  const intelligence = intelligenceQuery.data ?? null;
-  const schemes = schemesQuery.data ?? null;
-  const recommendations =
-    (assistantReady?.bundle?.recommendations as any) ?? recommendationsQuery.data ?? null;
-
-  const anyLoading =
-    assistant.isFetching ||
-    intelligenceQuery.isFetching ||
-    schemesQuery.isFetching ||
-    recommendationsQuery.isFetching;
+  const rawTwin = (assistantReady?.bundle?.twin as any) ?? twinQuery.data ?? null;
+  const twinBizId = rawTwin?.identity?.business_id ?? null;
+  const noBusiness =
+    assistant.state.status === "no-business" ||
+    (intelligenceQuery.error as { status?: number } | null)?.status === 404 ||
+    (twinQuery.error as { status?: number } | null)?.status === 404;
   const anyError =
     assistant.state.status === "error" ||
+    twinQuery.isError ||
     intelligenceQuery.isError ||
     schemesQuery.isError ||
     recommendationsQuery.isError;
-  const noBusiness =
-    assistant.state.status === "no-business" ||
-    (intelligenceQuery.error as { status?: number } | null)?.status === 404;
+  const businessMismatch =
+    !noBusiness &&
+    !anyError &&
+    activeBusinessId !== null &&
+    rawTwin !== null &&
+    (twinBizId === null || Number(twinBizId) !== Number(activeBusinessId));
+  const awaitingActiveBusiness =
+    !noBusiness &&
+    !anyError &&
+    activeBusinessId !== null &&
+    (rawTwin === null || twinBizId === null || Number(twinBizId) !== Number(activeBusinessId));
+  const twin = businessMismatch || awaitingActiveBusiness ? null : rawTwin;
+  const intelligence = businessMismatch || awaitingActiveBusiness ? null : (intelligenceQuery.data ?? null);
+  const schemes = businessMismatch || awaitingActiveBusiness ? null : (schemesQuery.data ?? null);
+  const recommendations =
+    businessMismatch || awaitingActiveBusiness
+      ? null
+      : ((assistantReady?.bundle?.recommendations as any) ?? recommendationsQuery.data ?? null);
+
+  const anyLoading =
+    businessMismatch ||
+    awaitingActiveBusiness ||
+    assistant.isFetching ||
+    twinQuery.isFetching ||
+    intelligenceQuery.isFetching ||
+    schemesQuery.isFetching ||
+    recommendationsQuery.isFetching;
 
   // Loading skeleton.
   if (anyLoading && !intelligence && !twin) {
@@ -138,7 +179,33 @@ export function DashboardView() {
     );
   }
 
-  // Error fallback.
+  // Error fallback: show ErrorState whenever the identity payload (/twin)
+  // fails or all primary payloads fail — never render a placeholder header
+  // ("Your business") paired with partial metrics from another endpoint.
+  if ((twinQuery.isError || assistant.state.status === "error") && !noBusiness) {
+    return (
+      <PageContainer width="wide">
+        <div className="animate-in fade-in py-8 duration-300">
+          <ErrorState
+            title="Could not load the executive command center"
+            description={
+              assistant.state.status === "error"
+                ? assistant.state.detail
+                : "One or more dashboard endpoints failed. Try again."
+            }
+            actionLabel="Try again"
+            onAction={() => {
+              assistant.refresh();
+              void twinQuery.refetch();
+              void intelligenceQuery.refetch();
+              void schemesQuery.refetch();
+              void recommendationsQuery.refetch();
+            }}
+          />
+        </div>
+      </PageContainer>
+    );
+  }
   if (anyError && !intelligence && !twin) {
     return (
       <PageContainer width="wide">
@@ -171,7 +238,7 @@ export function DashboardView() {
 
   return (
     <PageContainer width="wide">
-      <main
+      <div
         className="animate-in fade-in flex flex-col gap-6 py-2 duration-300 md:gap-8"
         aria-label="Executive Command Center"
       >
@@ -180,6 +247,9 @@ export function DashboardView() {
 
         {/* 2. Key performance indicator cards */}
         <DashboardKpiCards twin={twin} intelligence={intelligence} />
+
+        {/* 2b. Feature-flagged Weekly Cash Review Card (R27) */}
+        <WeeklyCashReviewCard />
 
         {/* 3. Business performance chart (8-lens maturity distribution & trajectory) */}
         <DashboardPerformanceChart intelligence={intelligence} />
@@ -196,7 +266,10 @@ export function DashboardView() {
           aria-label="Risk and Opportunity Insights"
         >
           <BiggestRisk twin={twin} />
-          <BiggestOpportunity opportunities={opportunities} />
+          <BiggestOpportunity
+            opportunities={opportunities}
+            currency={twin?.identity?.revenue_currency ?? "INR"}
+          />
         </section>
 
         {/* 5. AI business insights */}
@@ -274,7 +347,7 @@ export function DashboardView() {
             values render as explicit empty states — zero fabricated data.
           </p>
         </section>
-      </main>
+      </div>
     </PageContainer>
   );
 }

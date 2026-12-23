@@ -25,6 +25,22 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
+    bind = op.get_bind()
+    is_pg = bind.dialect.name == "postgresql"
+    grace_expr = (
+        "(status != 'RETIRING') OR ("
+        "retirement_started_at IS NOT NULL "
+        "AND retires_at IS NOT NULL "
+        "AND retires_at > retirement_started_at "
+        "AND retires_at <= retirement_started_at + INTERVAL '24 hours'"
+        ")"
+        if is_pg
+        else "(status != 'RETIRING') OR ("
+        "retirement_started_at IS NOT NULL "
+        "AND retires_at IS NOT NULL "
+        "AND retires_at > retirement_started_at)"
+    )
+
     # 1. Create audit_signing_secrets table
     op.create_table(
         "audit_signing_secrets",
@@ -46,12 +62,7 @@ def upgrade() -> None:
             name="chk_signing_secret_status",
         ),
         sa.CheckConstraint(
-            "(status != 'RETIRING') OR ("
-            "retirement_started_at IS NOT NULL "
-            "AND retires_at IS NOT NULL "
-            "AND retires_at > retirement_started_at "
-            "AND retires_at <= retirement_started_at + INTERVAL '24 hours'"
-            ")",
+            grace_expr,
             name="chk_retirement_grace",
         ),
         sa.CheckConstraint(
@@ -104,7 +115,7 @@ def upgrade() -> None:
     # 4. Create allocation_reversals table
     op.create_table(
         "allocation_reversals",
-        sa.Column("id", sa.BigInteger(), primary_key=True, autoincrement=True),
+        sa.Column("id", sa.BigInteger().with_variant(sa.Integer(), "sqlite"), primary_key=True, autoincrement=True),
         sa.Column(
             "business_id",
             sa.Integer(),

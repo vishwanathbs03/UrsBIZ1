@@ -124,9 +124,6 @@ export function HeroSection() {
                     </p>
                   </div>
                 </div>
-                <span className="rounded-md border border-slate-700 bg-slate-800/80 px-2 py-0.5 text-[10px] font-mono text-slate-300">
-                  v2.0 Active
-                </span>
               </div>
 
               {/* Console Metrics Grid */}

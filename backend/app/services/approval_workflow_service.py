@@ -137,6 +137,16 @@ class ApprovalWorkflowService:
                 detail=f"Approval request {request_id} not found.",
             )
 
+        if req.expected_version is not None and approval_req.version != req.expected_version:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    f"Stale approval review blocked: expected version {req.expected_version}, "
+                    f"but request {request_id} is currently at version {approval_req.version} "
+                    f"(status '{approval_req.status}')."
+                ),
+            )
+
         if approval_req.status != ApprovalStatus.PENDING.value:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -180,11 +190,36 @@ class ApprovalWorkflowService:
         action = req.action.upper()
         new_status = ApprovalStatus.APPROVED.value if action == "APPROVE" else ApprovalStatus.REJECTED.value
         prev_status = approval_req.status
+        expected_ver = int(getattr(approval_req, "version", 1) or 1)
+        next_ver = expected_ver + 1
+        now_utc = datetime.now(timezone.utc)
 
-        approval_req.status = new_status
-        approval_req.approver_user_id = reviewer.id
-        approval_req.decision_notes = req.decision_notes
-        approval_req.reviewed_at = datetime.now(timezone.utc)
+        rows_updated = (
+            self.db.query(ApprovalRequest)
+            .filter(
+                ApprovalRequest.id == approval_req.id,
+                ApprovalRequest.business_id == business.id,
+                ApprovalRequest.status == ApprovalStatus.PENDING.value,
+                ApprovalRequest.version == expected_ver,
+            )
+            .update(
+                {
+                    "status": new_status,
+                    "version": next_ver,
+                    "approver_user_id": reviewer.id,
+                    "decision_notes": req.decision_notes,
+                    "reviewed_at": now_utc,
+                },
+                synchronize_session="fetch",
+            )
+        )
+        if rows_updated != 1:
+            self.db.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Approval request was updated concurrently; refresh before reviewing.",
+            )
+        self.db.refresh(approval_req)
 
         audit = ApprovalAudit(
             business_id=business.id,
@@ -195,20 +230,32 @@ class ApprovalWorkflowService:
             new_status=new_status,
             notes=req.decision_notes,
             ip_address=ip_address,
+            details={
+                "actor_user_id": reviewer.id,
+                "business_id": business.id,
+                "original_reference": f"{approval_req.entity_type}:{approval_req.entity_id}",
+                "operation": action,
+                "version": next_ver,
+                "timestamp": now_utc.isoformat(),
+                "reason": req.decision_notes,
+            },
         )
         self.db.add(audit)
 
         # Cross-module synchronization across all 5 supported entity types
-        self._synchronize_target_entity(
-            approval_req=approval_req,
-            action=action,
-            reviewer=reviewer,
-            decision_notes=req.decision_notes,
-        )
+        try:
+            self._synchronize_target_entity(
+                approval_req=approval_req,
+                action=action,
+                reviewer=reviewer,
+                decision_notes=req.decision_notes,
+            )
+            self.db.commit()
+        except Exception:
+            self.db.rollback()
+            raise
 
-        self.db.commit()
         self.db.refresh(approval_req)
-
         return self._to_out(approval_req)
 
     def _synchronize_target_entity(
@@ -248,6 +295,7 @@ class ApprovalWorkflowService:
                 else:
                     action_item = self.db.query(ActionItem).filter(
                         ActionItem.id == item_id,
+                        ActionItem.business_id == approval_req.business_id,
                     ).first()
                     if action_item:
                         action_item.category = "Approved" if action == "APPROVE" else "Rejected"
@@ -324,7 +372,9 @@ class ApprovalWorkflowService:
             )
 
         prev_status = approval_req.status
+        next_ver = int(getattr(approval_req, "version", 1) or 1) + 1
         approval_req.status = ApprovalStatus.CANCELLED.value
+        approval_req.version = next_ver
 
         audit = ApprovalAudit(
             business_id=business.id,
@@ -335,6 +385,15 @@ class ApprovalWorkflowService:
             new_status=ApprovalStatus.CANCELLED.value,
             notes="Cancelled by user.",
             ip_address=ip_address,
+            details={
+                "actor_user_id": user.id,
+                "business_id": business.id,
+                "original_reference": f"{approval_req.entity_type}:{approval_req.entity_id}",
+                "operation": "CANCELLED",
+                "version": next_ver,
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "reason": "Cancelled by user.",
+            },
         )
         self.db.add(audit)
         self.db.commit()
@@ -415,6 +474,7 @@ class ApprovalWorkflowService:
             description=req.description,
             financial_impact_amount=req.financial_impact_amount,
             status=req.status,
+            version=int(getattr(req, "version", 1) or 1),
             approver_user_id=req.approver_user_id,
             approver_name=approver_name,
             decision_notes=req.decision_notes,

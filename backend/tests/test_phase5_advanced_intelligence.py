@@ -324,10 +324,25 @@ def test_scenario_simulation_deterministic_math(mock_context):
         concentration_reduction_pct=15.0,
     )
 
-    sim = engine.simulate(mock_context, req)
+    # Without explicit assumptions, margin/OpEx are never fabricated.
+    sim_no_assump = engine.simulate(mock_context, req)
+    assert sim_no_assump.baseline_revenue is not None and sim_no_assump.baseline_revenue > 0
+    assert abs(sim_no_assump.projected_revenue - (sim_no_assump.baseline_revenue * 1.10)) < 0.05
+    assert sim_no_assump.estimated_gross_profit_change is None
+
+    # With explicit user-selected assumptions, profit delta is computed deterministically.
+    req_assumed = ScenarioSimulationRequest(
+        sales_growth_pct=10.0,
+        repeat_customer_rate_improvement_pct=20.0,
+        expense_reduction_pct=5.0,
+        concentration_reduction_pct=15.0,
+        assumed_gross_margin_pct=25.0,
+        assumed_monthly_expense_inr=100000.0,
+    )
+    sim = engine.simulate(mock_context, req_assumed)
     assert sim.baseline_revenue > 0
     assert abs(sim.projected_revenue - (sim.baseline_revenue * 1.10)) < 0.05
-    assert sim.estimated_gross_profit_change > 0
+    assert sim.estimated_gross_profit_change is not None and sim.estimated_gross_profit_change > 0
     assert "Hypothetical mathematical projection" in sim.projection_disclaimer
     assert len(sim.metrics) == 4
 

@@ -621,6 +621,7 @@ def test_progress_calculation_repeat_customer_rate(db_session: Session, test_set
     t1 = SalesTransaction(
         upload_id=up.id,
         business_id=biz1.id,
+        invoice_id="BG-INV-1",
         transaction_date=now_utc - timedelta(days=5),
         customer_name="Cust 1",
         total_amount=10000.0,
@@ -632,6 +633,7 @@ def test_progress_calculation_repeat_customer_rate(db_session: Session, test_set
     t2 = SalesTransaction(
         upload_id=up.id,
         business_id=biz1.id,
+        invoice_id="BG-INV-2",
         transaction_date=now_utc - timedelta(days=2),
         customer_name="Cust 1",
         total_amount=15000.0,
@@ -643,6 +645,7 @@ def test_progress_calculation_repeat_customer_rate(db_session: Session, test_set
     t3 = SalesTransaction(
         upload_id=up.id,
         business_id=biz1.id,
+        invoice_id="BG-INV-3",
         transaction_date=now_utc - timedelta(days=1),
         customer_name="Cust 2",
         total_amount=20000.0,

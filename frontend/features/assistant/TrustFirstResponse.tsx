@@ -122,7 +122,13 @@ export function TrustFirstResponse({
     content: message.content,
   });
 
-  const confidence = message.generation?.confidence ?? groundedPayload?.confidence ?? null;
+  const claimAuditEmpty = Boolean(
+    (groundedPayload as { claim_aware?: { server_audit?: { empty?: boolean } } } | null)
+      ?.claim_aware?.server_audit?.empty,
+  );
+  const confidence = claimAuditEmpty
+    ? null
+    : (message.generation?.confidence ?? groundedPayload?.confidence ?? null);
 
   const evidenceRefs = pickEvidenceRefs(message, groundedPayload);
   const hasSupplierConcentration = context?.primarySupplierShare

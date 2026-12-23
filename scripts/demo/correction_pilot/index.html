@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'self' file:; style-src 'self' file: 'unsafe-inline'; img-src data:">
+<title>UrsBiz · Correction studio</title>
+<link rel="stylesheet" href="studio.css">
+</head>
+<body>
+<header><div class="wrap nav">
+  <div class="brand"><span aria-hidden="true" id="logo"><img width="36" height="36" alt="" src="data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iNjQiIGhlaWdodD0iNjQiIHZpZXdCb3g9IjAgMCA0OCA0OCIgZmlsbD0ibm9uZSIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj4KICAKCiAgPHJlY3Qgd2lkdGg9IjQ4IiBoZWlnaHQ9IjQ4IiByeD0iMTIiIGZpbGw9IiMwQTE5MkYiIC8+CiAgPHJlY3QgeD0iMC43NSIgeT0iMC43NSIgd2lkdGg9IjQ2LjUiIGhlaWdodD0iNDYuNSIgcng9IjExLjI1IiBzdHJva2U9IiMzOEJERjgiIHN0cm9rZS1vcGFjaXR5PSIwLjMiIHN0cm9rZS13aWR0aD0iMS41IiAvPgoKICA8cGF0aCBkPSJNMTAgMTBWMjdDMTAgMzQuMTc5NyAxNS44MjAzIDQwIDIzIDQwSDI1QzMyLjE3OTcgNDAgMzggMzQuMTc5NyAzOCAyN1YxOCIgc3Ryb2tlPSIjMzhCREY4IiBzdHJva2Utd2lkdGg9IjQuMjUiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIgLz4KICA8cmVjdCB4PSIxNS41IiB5PSIyNSIgd2lkdGg9IjQiIGhlaWdodD0iOSIgcng9IjIiIGZpbGw9IiMwNkI2RDQiIC8+CiAgPHJlY3QgeD0iMjIiIHk9IjE5IiB3aWR0aD0iNCIgaGVpZ2h0PSIxNSIgcng9IjIiIGZpbGw9IiMzOEJERjgiIC8+CiAgPHJlY3QgeD0iMjguNSIgeT0iMTMiIHdpZHRoPSI0IiBoZWlnaHQ9IjIxIiByeD0iMiIgZmlsbD0iIzYwQTVGQSIgLz4KICA8cGF0aCBkPSJNMzggMyBDMzggNi44NjYgMzkuNjM0IDguNSA0My41IDguNSBDMzkuNjM0IDguNSAzOCAxMC4xMzQgMzggMTQgQzM4IDEwLjEzNCAzNi4zNjYgOC41IDMyLjUgOC41IEMzNi4zNjYgOC41IDM4IDYuODY2IDM4IDMgWiIgZmlsbD0iIzM4QkRGOCIgLz4KPC9zdmc+Cg=="></span>UrsBiz <span class="trial">Practice</span></div>
+  <div class="row"><span class="offline">Offline</span><button id="theme" class="quiet" type="button" aria-label="Switch theme">Dark mode</button></div>
+</div></header>
+<main class="wrap">
+  <div class="intro">
+    <div><h1>Payment corrections</h1><p>Try both roles with fictional records. No money moves. Reloading clears this session.</p></div>
+    <div class="switch" role="group" aria-label="Payment type">
+      <button type="button" id="customer" aria-pressed="true">Customer receipt</button>
+      <button type="button" id="supplier" aria-pressed="false">Supplier payment</button>
+    </div>
+  </div>
+  <section class="tools" aria-label="Practice setup">
+    <label for="scenario">Scenario</label>
+    <select id="scenario">
+      <option value="standard">Standard review</option>
+      <option value="solo">Solo owner</option>
+      <option value="duplicate">Duplicate submit</option>
+      <option value="race">Two competing requests</option>
+      <option value="after">Lost reply after saving</option>
+      <option value="before">Lost reply before saving</option>
+      <option value="closed">Period closes during review</option>
+      <option value="revoked">Reviewer loses access</option>
+      <option value="rollback">Interrupted update</option>
+      <option value="unrelated">Another business</option>
+    </select>
+    <p id="tip"></p><button id="reset" class="quiet" type="button">Reset case</button>
+  </section>
+  <div id="notice" role="status" aria-live="polite" tabindex="-1" hidden></div>
+  <div class="grid">
+    <section class="panel" aria-labelledby="editor">
+      <div id="steps"><span>1 &nbsp;Request</span><span>2 &nbsp;Review</span><span>3 &nbsp;Result</span></div>
+      <div class="pad" id="desk"></div>
+    </section>
+    <section class="panel pad summary" aria-labelledby="summary-title">
+      <div class="between"><h2 id="summary-title">Balance preview</h2><span class="pill" id="version"></span></div>
+      <div id="summary" aria-live="polite"></div>
+    </section>
+  </div>
+  <section class="panel pad activity" aria-labelledby="history-title">
+    <div class="between"><h2 id="history-title">Session history</h2><button class="quiet" id="export" type="button" disabled>Export demo receipt</button></div>
+    <div id="history"></div>
+  </section>
+  <footer>R42 on hold &nbsp; · &nbsp; Sample identities &nbsp; · &nbsp; No real approvals or account access</footer>
+</main>
+<noscript>Enable JavaScript locally to use the fictional examples.</noscript>
+<script src="model.js"></script>
+<script src="studio.js"></script>
+</body>
+</html>

@@ -16,4 +16,5 @@ markers = [
     # cloud API key, etc.). Skipped by the unit-test CI lane; run
     # only on the integration lane or on the operator's host.
     "integration: marks tests that require a live external service",
+    "slow: marks slower subprocess or migration tests",
 ]

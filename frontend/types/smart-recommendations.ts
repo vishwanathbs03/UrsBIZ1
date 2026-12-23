@@ -265,21 +265,34 @@ export interface ScenarioSimulationRequest {
   repeat_customer_rate_improvement_pct: number;
   expense_reduction_pct: number;
   concentration_reduction_pct: number;
+  assumed_baseline_revenue_inr?: number | null;
+  assumed_repeat_rate_pct?: number | null;
+  assumed_monthly_expense_inr?: number | null;
+  assumed_gross_margin_pct?: number | null;
+  assumed_concentration_pct?: number | null;
 }
 
 export interface ScenarioMetricResult {
   metric_name: string;
-  baseline_value: number;
-  projected_value: number;
-  delta_value: number;
+  baseline_value: number | null;
+  projected_value: number | null;
+  delta_value: number | null;
   unit: string;
   formula_explanation: string;
+  status?: "computed" | "missing_input" | "assumed" | string;
+  is_assumption?: boolean;
 }
 
 export interface ScenarioSimulationResponse {
-  baseline_revenue: number;
-  projected_revenue: number;
-  estimated_gross_profit_change: number;
+  status?: "ok" | "missing_inputs" | string;
+  baseline_revenue: number | null;
+  projected_revenue: number | null;
+  estimated_gross_profit_change: number | null;
+  coverage_days_inclusive?: number | null;
+  elapsed_days?: number | null;
+  is_partial_period?: boolean;
+  missing_inputs?: string[];
+  explicit_assumptions_used?: string[];
   metrics: ScenarioMetricResult[];
   key_takeaways: string[];
   projection_disclaimer: string;

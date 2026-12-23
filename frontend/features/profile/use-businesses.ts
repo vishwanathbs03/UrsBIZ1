@@ -71,6 +71,51 @@ export function useBusinessesQuery() {
  *      ``useBusinessesQuery`` and every per-business dashboard query
  *      re-fetch under the new active id.
  */
+import type { QueryClient } from "@tanstack/react-query";
+
+/** Event dispatched whenever the user's active business context switches. */
+export const URSBIZ_BUSINESS_CHANGED_EVENT = "ursbiz:business-changed";
+
+/**
+ * Clear every business-scoped React Query cache entry and notify client hooks
+ * so no prior company's metrics, action items, or assistant context linger.
+ */
+export function clearBusinessScopedClientState(
+  queryClient: QueryClient,
+  nextBusinessId?: number | null,
+): void {
+  if (typeof window !== "undefined") {
+    (window as unknown as { __URSBIZ_ACTIVE_BUSINESS_ID__?: number | null }).__URSBIZ_ACTIVE_BUSINESS_ID__ =
+      nextBusinessId ?? null;
+    try {
+      window.localStorage.removeItem("ursbiz.assistant.userConcern");
+      window.localStorage.removeItem("ursbiz.assistant.lastUserConcern");
+    } catch {
+      // Ignore storage failures in restricted browsing contexts.
+    }
+    window.dispatchEvent(
+      new CustomEvent(URSBIZ_BUSINESS_CHANGED_EVENT, {
+        detail: { businessId: nextBusinessId ?? null },
+      }),
+    );
+  }
+
+  // Cancel in-flight queries from the previous business BEFORE removing cache
+  // entries so late responses can never overwrite the newly active business.
+  void queryClient.cancelQueries({
+    predicate: (query) => query.queryKey[0] !== "auth",
+  });
+  queryClient.removeQueries({
+    predicate: (query) => {
+      const root = query.queryKey[0];
+      return root !== "auth";
+    },
+  });
+  void queryClient.invalidateQueries({
+    predicate: (query) => query.queryKey[0] !== "auth",
+  });
+}
+
 export function useSetActiveBusiness(): UseMutationResult<
   User,
   Error,
@@ -82,8 +127,8 @@ export function useSetActiveBusiness(): UseMutationResult<
     mutationFn: (businessId) =>
       authService.updateMe({ active_business_id: businessId }),
     onSuccess: (updatedUser) => {
+      clearBusinessScopedClientState(queryClient, updatedUser.active_business_id);
       setUser(updatedUser);
-      void queryClient.invalidateQueries({ queryKey: ["business"] });
     },
   });
 }
@@ -102,11 +147,9 @@ export function useCreateBusinessMinimal(): UseMutationResult<
   const { refresh } = useAuth();
   return useMutation<BusinessWithCompleteness, Error, BusinessMinimalCreate>({
     mutationFn: (payload) => businessService.createMinimal(payload),
-    onSuccess: async () => {
-      // The backend promoted the new business to active; pull the
-      // updated User so the navbar / context reflect the change.
+    onSuccess: async (created) => {
       await refresh();
-      void queryClient.invalidateQueries({ queryKey: ["business"] });
+      clearBusinessScopedClientState(queryClient, created.business.id);
     },
   });
 }
@@ -130,7 +173,7 @@ export function useDeleteBusinessById(): UseMutationResult<
     mutationFn: (businessId) => businessService.deleteById(businessId),
     onSuccess: async () => {
       await refresh();
-      void queryClient.invalidateQueries({ queryKey: ["business"] });
+      clearBusinessScopedClientState(queryClient, null);
     },
   });
 }

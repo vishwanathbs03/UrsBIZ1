@@ -20,24 +20,12 @@ from app.schemas.metrics_dictionary import (
     MetricExplorerResult,
 )
 from app.services.metrics_dictionary_service import MetricsDictionaryService
+from app.services.rbac_service import Permission, RBACService
 from app.utils.database import get_db
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/metrics", tags=["metrics-dictionary"])
-
-
-def _resolve_business_id(current_user: User) -> int:
-    """Resolves active business ID with explicit 404 when user has no business."""
-    biz_id = current_user.active_business_id
-    if not biz_id and getattr(current_user, "businesses", None):
-        biz_id = current_user.businesses[0].id
-    if not biz_id:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="No active business profile found. Please create a business profile first.",
-        )
-    return biz_id
 
 
 @router.get(
@@ -82,12 +70,13 @@ def explore_metric(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> MetricExplorerResult:
-    business_id = _resolve_business_id(current_user)
+    ctx = RBACService.resolve_active_business(user=current_user, db=db)
+    RBACService.check_permission(ctx.role, Permission.DATA_VIEW)
     service = MetricsDictionaryService(db)
     try:
         return service.explore_metric(
-            business_id=business_id,
-            owner_id=current_user.id,
+            business_id=ctx.business.id,
+            owner_id=ctx.business.owner_id,
             metric_key=metric_key,
         )
     except ValueError as exc:

@@ -40,7 +40,7 @@ Terminology (Sprint H6.3 Part 4):
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any
 
 from app.models.business import Business
@@ -52,9 +52,32 @@ from app.schemas.schemes_sprint16 import (
 )
 
 # Date the catalog was last cross-checked against the named official
-# source URL. The verifier asserts the format; the date is updated when
-# the human editor reviews the catalog against the official page.
+# source URL. Entries past their review_date (>90 days) automatically
+# surface as "stale" pending human re-verification against the official portal.
 LAST_VERIFIED = "2026-08-03"
+DEFAULT_REVIEW_DATE = "2026-11-01"
+SCHEME_CATALOG_OWNER = "UrsBiz Policy Review (Pending Live Portal Check)"
+
+
+def resolve_scheme_verification_status(
+    raw: dict[str, Any], *, as_of_date: date | None = None
+) -> str:
+    """Resolve honest verification state: verified, stale, unknown, unverified, or retired_pending_review."""
+    base_status = str(raw.get("verified_status") or "unknown").strip().lower()
+    if base_status in ("retired_pending_review", "unknown"):
+        return base_status
+    if base_status == "unverified":
+        return "unverified"
+
+    ref = as_of_date or datetime.now(timezone.utc).date()
+    review_str = raw.get("review_date") or DEFAULT_REVIEW_DATE
+    try:
+        review_dt = date.fromisoformat(str(review_str)[:10])
+        if ref > review_dt:
+            return "stale"
+    except Exception:
+        return "unknown"
+    return "verified"
 
 # Static Deterministic Government Schemes Dataset
 #
@@ -284,6 +307,8 @@ class SchemeRecommendationEngine:
             "Submit the application and track the status on the official portal",
         ]
 
+        resolved_verification = resolve_scheme_verification_status(raw)
+
         return SchemeItem(
             id=raw["id"],
             name=raw["name"],
@@ -302,8 +327,12 @@ class SchemeRecommendationEngine:
             min_turnover=raw.get("min_turnover"),
             official_authority=raw["official_authority"],
             official_source_url=raw["official_source_url"],
+            official_scope=raw.get("official_scope", "Central MSME (India)"),
+            effective_date=raw.get("effective_date", "Per active official circular"),
+            review_date=raw.get("review_date", DEFAULT_REVIEW_DATE),
+            owner=raw.get("owner", SCHEME_CATALOG_OWNER),
             last_verified=raw["last_verified"],
-            verified_status=raw["verified_status"],
+            verified_status=resolved_verification,
             match_basis=raw["match_basis"],
             notes=raw.get("notes"),
         )

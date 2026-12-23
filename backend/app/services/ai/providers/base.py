@@ -501,6 +501,7 @@ class AssistantRequest:
     # pre-H8.11 ``registry.all()`` ordering.
     ranked_evidence: Any | None = None
     language: str = "en"
+    evidence_registry: Any | None = None
 
 
 # --------------------------------------------------------------------------- #
@@ -1395,6 +1396,25 @@ def _fallback_body_kn(request: AssistantRequest) -> str:
 
     ctx = request.context
     prompt = (request.user_prompt or "").strip() or "ನಮ್ಮ ವ್ಯವಹಾರದ ಬಗ್ಗೆ ತಿಳಿಸಿ."
+    if (
+        ctx.business_id == 0
+        and ctx.legal_name == "unknown"
+        and ctx.overall_business_score == 0
+        and ctx.annual_revenue_inr == 0
+    ):
+        from app.services.ai.reasoning.question_understanding import (
+            needs_context_clarification,
+        )
+        if needs_context_clarification(prompt, None):
+            return (
+                "ನಿಮ್ಮ ಪ್ರಶ್ನೆ ಅಸ್ಪಷ್ಟವಾಗಿದೆ. ದಯವಿಟ್ಟು ನಿಮಗೆ ಸಾಮಾನ್ಯ ಪರಿಕಲ್ಪನೆಯ ವಿವರಣೆ ಬೇಕೇ "
+                "ಅಥವಾ ನಿಮ್ಮ ಅನುಮೋದಿತ ಸಕ್ರಿಯ ವ್ಯವಹಾರದ ವಿಶ್ಲೇಷಣೆ ಬೇಕೇ ಎಂದು ಸ್ಪಷ್ಟಪಡಿಸಿ."
+            )
+        return (
+            f'ಸಾಮಾನ್ಯ ಪ್ರಶ್ನೆ: "{prompt}"\n'
+            "ಈ ಪ್ರಶ್ನೆಯನ್ನು ಸಾಮಾನ್ಯ ಶೈಕ್ಷಣಿಕ ಮಟ್ಟದಲ್ಲಿ ಉತ್ತರಿಸಲು ಖಾಸಗಿ ವ್ಯವಹಾರ ದತ್ತಾಂಶವನ್ನು ಬಳಸಲಾಗಿಲ್ಲ. "
+            "ಪ್ರಸ್ತುತ ಲೈವ್ AI ಪೂರೈಕೆದಾರ ಕಾನ್ಫಿಗರ್ ಆಗಿಲ್ಲ; ಆದ್ದರಿಂದ ನಿರ್ಣಾಯಕ ವಿವರಣೆಯನ್ನು ನೀಡಲಾಗುವುದಿಲ್ಲ."
+        )
     frame = build_intent_frame(prompt, ctx)
 
     lines: list[str] = []
@@ -1471,7 +1491,7 @@ def _fallback_body_kn(request: AssistantRequest) -> str:
             lines.append(
                 f"  {i}. {r.title} "
                 f"[{r.priority}, +{r.estimated_score_gain} ಸ್ಕೋರ್, "
-                f"ಅಂದಾಜು ಅವಧಿ {r.estimated_timeline}, ROI {_fmt_money(r.estimated_roi)}]"
+                f"ಅಂದಾಜು ಅವಧಿ {r.estimated_timeline}]"
             )
 
     # Roadmap
@@ -1504,7 +1524,7 @@ def _fallback_body_kn(request: AssistantRequest) -> str:
 
     lines.append("")
     lines.append("### LIMITATIONS")
-    lines.append("  - None — every section is grounded in verified twin metrics.")
+    lines.append("  - ಆಫ್‌ಲೈನ್ ನಿರ್ಧಾರಾತ್ಮಕ ಫಾಲ್‌ಬ್ಯಾಕ್: ROI ಮತ್ತು ಲಾಭಾಂಶದ ಲೆಕ್ಕಾಚಾರಕ್ಕೆ ಪರಿಶೀಲಿಸಿದ ಹಣಕಾಸು ದಾಖಲೆಗಳು ಅಗತ್ಯ; ಇವುಗಳನ್ನು ಊಹಿಸಲಾಗುವುದಿಲ್ಲ.")
 
     lines.append("")
     lines.append("### NEXT ACTIONS")
@@ -1551,6 +1571,25 @@ def _fallback_body(request: AssistantRequest) -> str:
 
     ctx = request.context
     prompt = (request.user_prompt or "").strip() or "Tell me about my business."
+    if (
+        ctx.business_id == 0
+        and ctx.legal_name == "unknown"
+        and ctx.overall_business_score == 0
+        and ctx.annual_revenue_inr == 0
+    ):
+        from app.services.ai.reasoning.question_understanding import (
+            needs_context_clarification,
+        )
+        if needs_context_clarification(prompt, None):
+            return (
+                "Could you clarify whether you want a general concept explanation or an analysis "
+                "of your authorized active business before I look at private business records?"
+            )
+        return (
+            f'General question: "{prompt}"\n'
+            "Private business context and prior conversation history were excluded for this general question. "
+            "No live AI provider is configured in this environment, so a deterministic fallback notice is returned."
+        )
 
     frame = build_intent_frame(prompt, ctx)
 
@@ -1644,7 +1683,7 @@ def _fallback_body(request: AssistantRequest) -> str:
 
         lines.append("")
         lines.append("### 2. DIAGNOSTIC REASONING & ROOT CAUSES")
-        lines.append("  - Revenue and operational scale require systematic supply chain diversification and digital governance.")
+        lines.append("  - Diagnostics below reflect only active rule findings and uploaded profile fields; no industry ratios are inferred.")
 
         if ctx.recommendations:
             top = sorted(
@@ -1657,10 +1696,12 @@ def _fallback_body(request: AssistantRequest) -> str:
             lines.append("")
             lines.append("Top recommendations:")
             for i, r in enumerate(top, start=1):
+                tl_raw = str(r.estimated_timeline or "").strip()
+                tl_fmt = tl_raw if tl_raw.startswith("~") else f"~{tl_raw}"
                 lines.append(
                     f"  {i}. {r.title} "
                     f"[{r.priority}, +{r.estimated_score_gain} score, "
-                    f"~{r.estimated_timeline}, ROI {_fmt_money(r.estimated_roi)}]"
+                    f"{tl_fmt}]"
                 )
 
         if ctx.roadmap:
@@ -1690,11 +1731,11 @@ def _fallback_body(request: AssistantRequest) -> str:
 
         lines.append("")
         lines.append("### 3. ROI & FINANCIAL IMPACT ESTIMATE")
-        lines.append("  - Implementation of top recommendations targets +15 to +25 score improvement and 12-18% gross margin improvement.")
+        lines.append("  - Quantified ROI and margin impacts require verified revenue, cost, and cash ledgers; none are inferred in offline fallback mode.")
 
         lines.append("")
         lines.append("### 4. KEY RISKS & MITIGATIONS")
-        lines.append("  - Risk: Single supplier dependency. Mitigation: Execute vendor diversification audit.")
+        lines.append("  - Risks reflect active rule findings and uploaded records only. Supplier concentration is unassessed without vendor data.")
 
         knowledge = getattr(request, "knowledge", None)
         citations = getattr(knowledge, "citations", None) if knowledge else None
@@ -1722,8 +1763,8 @@ def _fallback_body(request: AssistantRequest) -> str:
     lines.append("")
     lines.append(
         "This answer was produced by the deterministic fallback — "
-        "no LLM was called. Set AI_PROVIDER=openai_compatible with a "
-        "reachable upstream to enable the LLM path."
+        "no LLM was called. Set AI_PROVIDER=openai_compatible or AI_PROVIDER=ollama "
+        "with a reachable upstream to enable the LLM path."
     )
     return "\n".join(lines)
 
@@ -1805,10 +1846,10 @@ def _fmt_money(value: float) -> str:
     except (TypeError, ValueError):
         return "—"
     if abs(v) >= 1_000_000:
-        return f"${v / 1_000_000:.1f}M"
+        return f"₹{v / 1_000_000:.1f}M"
     if abs(v) >= 1_000:
-        return f"${v / 1_000:.1f}k"
-    return f"${v:.0f}"
+        return f"₹{v / 1_000:.1f}k"
+    return f"₹{v:.0f}"
 
 
 def _now_iso() -> str:

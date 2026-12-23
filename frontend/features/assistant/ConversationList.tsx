@@ -52,6 +52,10 @@ export function ConversationList({
   className,
 }: ConversationListProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const wasAtBottomRef = useRef<boolean>(true);
+  const prevConversationIdRef = useRef<string>(conversation.id);
+  const prevMessageCountRef = useRef<number>(conversation.messages.length);
+  const programmaticScrollRef = useRef<boolean>(false);
   const { t } = useLanguage();
 
   const heroPromptChips = [
@@ -87,14 +91,60 @@ export function ConversationList({
     },
   ];
 
-  useEffect(() => {
+  const handleScroll = () => {
+    if (programmaticScrollRef.current) return;
     const el = scrollRef.current;
     if (!el) return;
     const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
-    if (distance < 300) {
-      el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    if (distance <= 80) {
+      wasAtBottomRef.current = true;
+      return;
     }
-  }, [conversation.messages.length, isThinking]);
+    // Also treat reading the top of the latest assistant answer (when taller than viewport) as staying at the latest turn.
+    const bubbles = el.querySelectorAll('[data-message-role="assistant"]');
+    const last = bubbles.length > 0 ? (bubbles[bubbles.length - 1] as HTMLElement) : null;
+    if (last) {
+      const er = el.getBoundingClientRect();
+      const lr = last.getBoundingClientRect();
+      if (lr.top >= er.top - 100 && lr.top <= er.bottom - 60) {
+        wasAtBottomRef.current = true;
+        return;
+      }
+    }
+    wasAtBottomRef.current = false;
+  };
+
+  useEffect(() => {
+    const msgCount = conversation.messages.length;
+    const countChanged = msgCount !== prevMessageCountRef.current;
+    prevMessageCountRef.current = msgCount;
+    if (prevConversationIdRef.current !== conversation.id || msgCount === 0) {
+      prevConversationIdRef.current = conversation.id;
+      wasAtBottomRef.current = true;
+    }
+    const el = scrollRef.current;
+    if (!el || !wasAtBottomRef.current) return;
+    if (!countChanged && !isThinking) return;
+    const raf = requestAnimationFrame(() => {
+      const target = scrollRef.current;
+      if (!target || !wasAtBottomRef.current) return;
+      const bubbles = target.querySelectorAll('[data-message-role="assistant"]');
+      const lastMsg = bubbles.length > 0 ? (bubbles[bubbles.length - 1] as HTMLElement) : null;
+      programmaticScrollRef.current = true;
+      if (lastMsg && !isThinking && lastMsg.offsetHeight > target.clientHeight * 0.7) {
+        const containerRect = target.getBoundingClientRect();
+        const msgRect = lastMsg.getBoundingClientRect();
+        const nextTop = Math.max(0, target.scrollTop + (msgRect.top - containerRect.top) - 12);
+        target.scrollTop = nextTop;
+      } else {
+        target.scrollTop = target.scrollHeight;
+      }
+      requestAnimationFrame(() => {
+        programmaticScrollRef.current = false;
+      });
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [conversation.id, conversation.messages.length, isThinking]);
 
   if (!hasMessages) {
     return (
@@ -158,19 +208,22 @@ export function ConversationList({
   return (
     <div
       ref={scrollRef}
-      className={cn("flex-1 overflow-y-auto px-4 py-4 space-y-4", className)}
+      onScroll={handleScroll}
+      data-testid="chat-messages-scroll"
+      className={cn("min-h-0 flex-1 overflow-y-auto px-4 py-4 space-y-4", className)}
       tabIndex={0}
       aria-label="Chat messages stream"
     >
       <div className="mx-auto max-w-4xl space-y-4">
         {conversation.messages.map((message) => (
-          <MessageBubble
-            key={message.id}
-            message={message}
-            memoryTopics={memoryTopics}
-            onFollowUp={onFollowUp}
-            context={context}
-          />
+          <div key={message.id} data-message-role={message.role}>
+            <MessageBubble
+              message={message}
+              memoryTopics={memoryTopics}
+              onFollowUp={onFollowUp}
+              context={context}
+            />
+          </div>
         ))}
 
         {isThinking && (

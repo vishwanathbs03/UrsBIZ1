@@ -180,7 +180,7 @@ export function ReportCatalogue({
                       </div>
 
                       {/* Title & Description */}
-                      <h4 className="text-base font-semibold text-foreground group-hover:text-primary transition-colors line-clamp-1 mb-1.5">
+                      <h4 className="text-base font-semibold text-foreground group-hover:text-primary transition-colors line-clamp-2 mb-1.5">
                         {item.title}
                       </h4>
                       <p className="text-xs text-muted-foreground line-clamp-3 leading-relaxed mb-4">

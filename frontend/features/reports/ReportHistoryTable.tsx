@@ -25,7 +25,7 @@ interface ReportHistoryTableProps {
   isLoading: boolean;
   onRefresh: () => void;
   onDownload: (report: ReportItemOut) => void;
-  onDelete: (id: number) => void;
+  onDelete: (id: number | string) => void;
   onPageChange: (newPage: number) => void;
 }
 
@@ -40,7 +40,7 @@ export function ReportHistoryTable({
   onDelete,
   onPageChange,
 }: ReportHistoryTableProps) {
-  const [deletingId, setDeletingId] = useState<number | null>(null);
+  const [deletingId, setDeletingId] = useState<number | string | null>(null);
 
   const formatBytes = (bytes: number) => {
     if (bytes === 0) return "0 Bytes";
@@ -52,7 +52,7 @@ export function ReportHistoryTable({
 
   const totalPages = Math.ceil(total / pageSize) || 1;
 
-  const handleDeleteWithConfirm = (id: number) => {
+  const handleDeleteWithConfirm = (id: number | string) => {
     if (window.confirm("Are you sure you want to archive this generated report export? The historical audit record will be preserved.")) {
       onDelete(id);
     }
@@ -97,11 +97,16 @@ export function ReportHistoryTable({
             </thead>
             <tbody className="divide-y divide-border/60">
               {reports.map((report) => (
-                <tr key={report.id} className="hover:bg-muted/20 transition-colors">
+                <tr key={report.report_id || report.id} data-testid={`report-row-${report.report_id || report.id}`} className="hover:bg-muted/20 transition-colors">
                   <td className="px-4 py-3">
                     <div className="font-semibold text-foreground">{report.title}</div>
                     <div className="text-[10px] text-muted-foreground capitalize">
-                      {report.category.replace("_", " ")}
+                      {report.category.replace(/_/g, " ")}
+                      {report.report_id ? (
+                        <span className="ml-1.5 font-mono normal-case text-muted-foreground/80">
+                          ({report.report_id})
+                        </span>
+                      ) : null}
                     </div>
                   </td>
                   <td className="px-4 py-3 text-muted-foreground whitespace-nowrap">
@@ -143,6 +148,7 @@ export function ReportHistoryTable({
                         size="sm"
                         variant="outline"
                         onClick={() => onDownload(report)}
+                        aria-label={`Download ${report.title} (${report.report_id || report.id})`}
                         className="h-7 text-xs gap-1 px-2.5"
                       >
                         <Download className="w-3 h-3" />
@@ -151,8 +157,9 @@ export function ReportHistoryTable({
                       <Button
                         size="sm"
                         variant="ghost"
-                        onClick={() => handleDeleteWithConfirm(report.id)}
-                        className="h-7 w-7 p-0 text-muted-foreground hover:text-destructive"
+                        onClick={() => handleDeleteWithConfirm(report.report_id || report.id)}
+                        aria-label={`Archive ${report.title} (${report.report_id || report.id})`}
+                        className="h-7 w-7 p-0 text-muted-foreground hover:text-destructive focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-primary"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </Button>

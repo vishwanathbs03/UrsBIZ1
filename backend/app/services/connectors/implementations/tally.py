@@ -67,9 +67,9 @@ class TallyConnector(BaseDataConnector):
     @property
     def known_limitations(self) -> list[str]:
         return [
-            "Requires Tally Prime running with XML Gateway enabled (Default Port 9000).",
-            "On-premise deployments require a local UrsBiz sync agent or reverse-proxy URL.",
-            "Vouchers without stock inventory items require category default mapping.",
+            "LIVE ACCESS DISABLED (Stub Adapter): No live Tally Prime XML export or polling runs in this build.",
+            "Requires a future local UrsBiz sync agent or authenticated reverse-proxy bridge to Tally XML Gateway (port 9000).",
+            "fetch_records returns an empty queue until a verified live bridge is configured and authorized.",
         ]
 
     def get_config_fields(self) -> list[ConfigFieldDefinition]:
@@ -138,22 +138,27 @@ class TallyConnector(BaseDataConnector):
             return False, err
 
         url = config.get("gateway_url", "").strip()
-        # In this stage, without live LAN/VPN bridge to client Tally, we honest-check reachability or report ready status
+        # Live external Tally connections are intentionally disabled in this build (R21).
         if "localhost" in url or "127.0.0.1" in url:
-            # Check if localhost Tally is actually listening
             import socket
             parsed = urllib.parse.urlparse(url)
             port = parsed.port or 9000
             try:
-                with socket.create_connection((parsed.hostname or "127.0.0.1", port), timeout=2.0):
-                    return True, None
+                with socket.create_connection((parsed.hostname or "127.0.0.1", port), timeout=1.0):
+                    return (
+                        False,
+                        f"Reachable port detected at {url}, but live Tally XML sync is disabled in this stub adapter. "
+                        "Use CSV/XLSX upload with preview & mapping until the live bridge is enabled.",
+                    )
             except (ConnectionRefusedError, OSError, TimeoutError):
                 return (
                     False,
-                    f"Provider unavailable: Cannot reach Tally XML Gateway at {url}. "
-                    "Ensure Tally Prime is running and XML Server is enabled under F12 > Advanced Configuration.",
+                    f"Disconnected: Cannot reach Tally XML Gateway at {url} (and live Tally XML sync is disabled in this stub adapter).",
                 )
-        return True, None
+        return (
+            False,
+            "Unsupported in current build: live external Tally Gateway access is disabled (configuration validated only; no live reachability check performed).",
+        )
 
     def fetch_records(
         self,

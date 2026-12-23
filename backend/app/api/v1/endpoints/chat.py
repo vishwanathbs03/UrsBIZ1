@@ -118,9 +118,45 @@ def _get_knowledge_retriever() -> KnowledgeRetrievalService:
     return _KNOWLEDGE_RETRIEVER_SINGLETON
 
 
+class _ActiveBusinessScopedRepo(BusinessRepository):
+    """Read-only repo shim bound to an RBAC-verified active business.
+
+    Allows authorized non-owner members (e.g. ANALYST/VIEWER) to execute
+    non-cash assistant context reads without widening global get_by_owner().
+    """
+
+    def __init__(self, db: Session, active_business: Any) -> None:
+        super().__init__(db)
+        self._active_business = active_business
+
+    def get_by_owner(self, owner_id: int):  # noqa: ARG002
+        return self._active_business
+
+    def get_by_id_for_owner(self, business_id: int, owner_id: int):  # noqa: ARG002
+        if self._active_business is not None and int(self._active_business.id) == int(business_id):
+            return self._active_business
+        return None
+
+    def exists_for_owner(self, owner_id: int) -> bool:  # noqa: ARG002
+        return self._active_business is not None
+
+
 def _service(db: Annotated[Session, Depends(get_db)]) -> ConversationService:
+    """FastAPI dependency returning a ConversationService bound to ``db``."""
+    return _build_conversation_service(db)
+
+
+def _build_conversation_service(
+    db: Session,
+    *,
+    active_business: Any = None,
+) -> ConversationService:
     """Build a ConversationService bound to the request's session."""
-    repo = BusinessRepository(db)
+    repo = (
+        _ActiveBusinessScopedRepo(db, active_business)
+        if active_business is not None
+        else BusinessRepository(db)
+    )
     # Five upstream callables. Each one instantiates its
     # service against the same BusinessRepository so every
     # read sees the same database state.
@@ -392,12 +428,40 @@ def _chat_repo(db: Annotated[Session, Depends(get_db)]) -> ChatSessionRepository
 def list_conversations(
     current_user: Annotated[User, Depends(get_current_user)],
     service: Annotated[ConversationService, Depends(_service)],
+    db: Annotated[Session, Depends(get_db)],
 ) -> ChatSessionListResponse:
-    sessions = service.list_sessions(owner_id=current_user.id)
+    active_biz_id = _resolve_active_business_id(current_user, db)
+    sessions = service.list_sessions(
+        owner_id=current_user.id,
+        business_id=active_biz_id,
+        strict_business_scope=True,
+    )
     return ChatSessionListResponse(
         sessions=[ChatSessionSummary.model_validate(s) for s in sessions],
         count=len(sessions),
     )
+
+
+def _resolve_active_business_id(current_user: User, db: Session) -> int | None:
+    """Resolve active business id for chat scoping.
+
+    - If ``current_user.active_business_id`` is explicitly set and membership/access
+      was removed or invalid, re-raise 404 (never silently degrade to None).
+    - Only return ``None`` when the user has no explicit active business AND no
+      owned or active-member businesses (legitimate general-only user).
+    """
+    from app.services.rbac_service import RBACService
+
+    try:
+        ctx = RBACService.resolve_active_business(user=current_user, db=db)
+        return int(ctx.business.id)
+    except HTTPException as exc:
+        if (
+            exc.status_code == status.HTTP_404_NOT_FOUND
+            and getattr(current_user, "active_business_id", None) is None
+        ):
+            return None
+        raise
 
 
 @router.post(
@@ -410,10 +474,12 @@ def create_conversation(
     payload: ChatSessionCreateRequest,
     current_user: Annotated[User, Depends(get_current_user)],
     service: Annotated[ConversationService, Depends(_service)],
+    db: Annotated[Session, Depends(get_db)],
 ) -> ChatSessionDetail:
     detail = service.create_session(
         owner_id=current_user.id,
         title=payload.title,
+        business_id=_resolve_active_business_id(current_user, db),
     )
     return ChatSessionDetail.model_validate(detail)
 
@@ -458,10 +524,15 @@ def get_conversation(
     session_id: Annotated[int, Path(ge=1)],
     current_user: Annotated[User, Depends(get_current_user)],
     service: Annotated[ConversationService, Depends(_service)],
+    db: Annotated[Session, Depends(get_db)],
 ) -> ChatSessionDetail:
+    active_biz_id = _resolve_active_business_id(current_user, db)
     try:
         detail = service.get_session(
-            owner_id=current_user.id, session_id=session_id
+            owner_id=current_user.id,
+            session_id=session_id,
+            business_id=active_biz_id,
+            strict_business_scope=True,
         )
     except ChatSessionNotFound as exc:
         raise HTTPException(
@@ -479,10 +550,15 @@ def delete_conversation(
     session_id: Annotated[int, Path(ge=1)],
     current_user: Annotated[User, Depends(get_current_user)],
     service: Annotated[ConversationService, Depends(_service)],
+    db: Annotated[Session, Depends(get_db)],
 ) -> ChatDeleteResponse:
+    active_biz_id = _resolve_active_business_id(current_user, db)
     try:
         service.delete_session(
-            owner_id=current_user.id, session_id=session_id
+            owner_id=current_user.id,
+            session_id=session_id,
+            business_id=active_biz_id,
+            strict_business_scope=True,
         )
     except ChatSessionNotFound as exc:
         raise HTTPException(
@@ -501,14 +577,146 @@ def append_message(
     payload: ChatMessageCreateRequest,
     current_user: Annotated[User, Depends(get_current_user)],
     service: Annotated[ConversationService, Depends(_service)],
+    db: Annotated[Session, Depends(get_db)],
 ) -> ChatMessageAppendResponse:
+    # R31-R33: Route weekly cash / hold / reminder questions directly through the
+    # read-only deterministic cash tool + grounding validator under active-business RBAC.
+    from app.services.ai.reasoning.weekly_cash_assistant import (
+        answer_cash_question_deterministic,
+        detect_weekly_cash_question,
+        run_read_only_weekly_cash_tool,
+        validate_cash_answer_grounding,
+    )
+    from app.services.rbac_service import Permission, RBACService
+
+    if detect_weekly_cash_question(payload.content):
+        from app.services.chat.conversation_service import _message_payload, _session_detail
+
+        ctx = RBACService.resolve_active_business(user=current_user, db=db)
+        RBACService.check_permission(ctx.role, Permission.DATA_VIEW)
+        RBACService.check_permission(ctx.role, Permission.CHAT_COLLABORATE)
+
+        chat_repo = ChatSessionRepository(db)
+        session = chat_repo.get_session(
+            owner_id=current_user.id,
+            session_id=session_id,
+            business_id=ctx.business.id,
+            strict_business_scope=True,
+        )
+        if session is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Chat session {session_id} not found.",
+            )
+
+        tool_payload = run_read_only_weekly_cash_tool(db, business_id=ctx.business.id)
+        reply = answer_cash_question_deterministic(
+            payload.content,
+            tool_payload,
+            lang=payload.language,
+        )
+        ok, errs = validate_cash_answer_grounding(reply["text"], tool_payload)
+        if not ok:
+            reply_text = (
+                "Insufficient verified cash evidence to answer safely without risking an unsupported figure."
+                if not str(reply.get("language", "en")).startswith("kn")
+                else "ಪರಿಶೀಲಿಸಿದ ನಗದು ಸಾಕ್ಷ್ಯ ಅಪೂರ್ಣವಾಗಿದೆ; ಅನಿರ್ದಿಷ್ಟ ಮೊತ್ತವನ್ನು ನೀಡಲು ಸಾಧ್ಯವಿಲ್ಲ."
+            )
+        else:
+            reply_text = reply["text"]
+
+        src_refs = ", ".join(tool_payload.get("source_refs") or []) or "none"
+        snap_as_of = tool_payload.get("as_of") or "unconfirmed"
+        sources = [
+            {
+                "topic": "Rules",
+                "detail": (
+                    f"weekly_cash_review ({tool_payload['calculation_version']}) • "
+                    f"business={ctx.business.id} • as_of={snap_as_of} • refs={src_refs}"
+                ),
+            }
+        ]
+        from datetime import datetime, timezone
+
+        gen_meta = {
+            "provider": "deterministic_cash_engine",
+            "model": tool_payload["calculation_version"],
+            "runtime_provider": "deterministic_cash_engine",
+            "mode": payload.mode,
+            "fallback_used": True,
+            "fallback_reason": "not_configured",
+            "generation_method": "deterministic",
+            "schema_validated": True,
+            "grounding_validated": ok,
+            "business_evidence_validated": ok,
+            "evidence_count": len(tool_payload.get("source_refs") or []),
+            "evidence_references": list(tool_payload.get("source_refs") or []),
+            "generated_at": datetime.now(timezone.utc).isoformat(),
+            "deterministic_services_used": ["weekly_cash_review"],
+            "calculations_used": [tool_payload["calculation_version"]],
+            "tool_calls": [
+                {
+                    "tool": "get_weekly_cash_review",
+                    "read_only": True,
+                    "business_id": ctx.business.id,
+                }
+            ],
+            "assumptions": [tool_payload["scope"], tool_payload["timing_basis"]],
+            "limitations": [
+                "External sending disabled in pilot mode",
+                *errs,
+            ],
+        }
+        user_msg = chat_repo.add_message(
+            session=session,
+            role="user",
+            content=payload.content,
+            user_id=current_user.id,
+        )
+        asst_msg = chat_repo.add_message(
+            session=session,
+            role="assistant",
+            content=reply_text,
+            kind="grounded_cash_review",
+            sources=sources,
+            fallback_used=True,
+            generation_meta=gen_meta,
+            user_id=current_user.id,
+        )
+        session = chat_repo.touch_session(
+            session=session,
+            last_model="deterministic_cash_engine",
+            fallback_used=True,
+            message_count=chat_repo.count_messages(session=session),
+        )
+        db.refresh(session)
+        return ChatMessageAppendResponse.model_validate({
+            "user_message": _message_payload(user_msg),
+            "assistant_message": {**_message_payload(asst_msg), "mode": payload.mode, "language": payload.language},
+            "session": _session_detail(session),
+        })
+
+    active_biz_id = _resolve_active_business_id(current_user, db)
+    effective_service = service
+    if active_biz_id is not None:
+        try:
+            ctx = RBACService.resolve_active_business(user=current_user, db=db)
+            RBACService.check_permission(ctx.role, Permission.DATA_VIEW)
+            RBACService.check_permission(ctx.role, Permission.CHAT_COLLABORATE)
+            effective_service = _build_conversation_service(
+                db, active_business=ctx.business
+            )
+        except HTTPException:
+            raise
     try:
-        result = service.append_message(
+        result = effective_service.append_message(
             owner_id=current_user.id,
             session_id=session_id,
             content=payload.content,
             mode=payload.mode,
             language=payload.language,
+            active_business_id=active_biz_id,
+            strict_business_scope=True,
         )
     except ChatSessionNotFound as exc:
         raise HTTPException(

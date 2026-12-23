@@ -47,8 +47,12 @@ class SchemeItem(BaseModel):
     min_turnover: float | None = None
     official_authority: str
     official_source_url: str
+    official_scope: str = "Central (India)"
+    effective_date: str | None = None
+    review_date: str | None = None
+    owner: str = "UrsBiz Policy & Research Desk (Pending Human Sign-off)"
     last_verified: str
-    verified_status: str = Field(..., description="verified, unverified")
+    verified_status: str = Field(..., description="verified, stale, unverified, unknown, or retired_pending_review")
     match_basis: str
     notes: str | None = None
 

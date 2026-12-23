@@ -100,8 +100,10 @@ class ValidatedCustomerAnalyticsContract(BaseModel):
 
     business_id: int = Field(..., gt=0)
     total_customers: int = Field(0, ge=0)
+    eligible_buyers: int = Field(0, ge=0)
     repeat_customers: int = Field(0, ge=0)
-    repeat_rate_pct: float = Field(0.0, ge=0.0, le=100.0)
+    repeat_rate_pct: Optional[float] = Field(None, ge=0.0, le=100.0)
+    repeat_rate_unavailable_reason: Optional[str] = None
     average_order_value: float = Field(0.0, ge=0.0)
     top_customers_by_revenue: list[dict[str, Any]] = Field(default_factory=list)
     declining_customers: list[dict[str, Any]] = Field(default_factory=list)

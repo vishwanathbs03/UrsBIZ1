@@ -13,7 +13,7 @@ from app.middleware.auth_deps import get_current_user
 from app.models.user import User
 from app.repositories.business_repository import (
     BusinessNotFound,
-    BusinessRepository,
+    resolve_scoped_business_repo,
 )
 from app.schemas.schemes_sprint16 import BusinessSchemesResponse
 from app.services.schemes_sprint16_service import SchemeRecommendationEngine
@@ -38,7 +38,7 @@ def get_business_schemes(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> BusinessSchemesResponse:
-    engine = SchemeRecommendationEngine(BusinessRepository(db))
+    engine = SchemeRecommendationEngine(resolve_scoped_business_repo(current_user, db))
     try:
         return engine.compute(current_user.id)
     except BusinessNotFound as exc:

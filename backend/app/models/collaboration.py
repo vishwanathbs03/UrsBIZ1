@@ -74,6 +74,7 @@ class ApprovalEntityType(str, Enum):
     BUDGET = "BUDGET"
     DISCOUNT = "DISCOUNT"
     GOAL = "GOAL"
+    ACTION_ITEM = "ACTION_ITEM"
 
 
 class BusinessMember(Base):
@@ -182,6 +183,7 @@ class ApprovalRequest(Base):
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     financial_impact_amount: Mapped[float | None] = mapped_column(Float, nullable=True)
     status: Mapped[str] = mapped_column(String(32), nullable=False, default=ApprovalStatus.PENDING.value, index=True)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
     approver_user_id: Mapped[int | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"),
         nullable=True,

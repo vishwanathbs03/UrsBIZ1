@@ -267,14 +267,14 @@ def test_customer_intelligence_calculations(isolated_sales_db):
     base_time = datetime(2026, 1, 1, tzinfo=timezone.utc)
     # Total span: 100 days (satisfies >= 90 days required for declining status evaluation)
     txns = [
-        # Customer A: 3 orders, last order on day 95 (Active, Repeat)
-        {"transaction_date": base_time, "customer_name": "Tata Motors", "product_name": "Axle", "quantity": 10, "unit_price": 100, "total_amount": 1000},
-        {"transaction_date": base_time + timedelta(days=50), "customer_name": "Tata Motors", "product_name": "Axle", "quantity": 10, "unit_price": 100, "total_amount": 1000},
-        {"transaction_date": base_time + timedelta(days=95), "customer_name": "Tata Motors", "product_name": "Axle", "quantity": 10, "unit_price": 100, "total_amount": 1000},
+        # Customer A: 3 distinct invoiced orders, last order on day 95 (Active, Repeat)
+        {"transaction_date": base_time, "invoice_id": "TM-001", "customer_name": "Tata Motors", "product_name": "Axle", "quantity": 10, "unit_price": 100, "total_amount": 1000},
+        {"transaction_date": base_time + timedelta(days=50), "invoice_id": "TM-002", "customer_name": "Tata Motors", "product_name": "Axle", "quantity": 10, "unit_price": 100, "total_amount": 1000},
+        {"transaction_date": base_time + timedelta(days=95), "invoice_id": "TM-003", "customer_name": "Tata Motors", "product_name": "Axle", "quantity": 10, "unit_price": 100, "total_amount": 1000},
         # Customer B: 1 order on day 10, no purchase for 90 days (> 60 days inactivity -> Declining)
-        {"transaction_date": base_time + timedelta(days=10), "customer_name": "Legacy Gearbox Co", "product_name": "Pinion", "quantity": 5, "unit_price": 200, "total_amount": 1000},
+        {"transaction_date": base_time + timedelta(days=10), "invoice_id": "LG-001", "customer_name": "Legacy Gearbox Co", "product_name": "Pinion", "quantity": 5, "unit_price": 200, "total_amount": 1000},
         # Customer C: 1 order on day 90 (New customer within last 30 days)
-        {"transaction_date": base_time + timedelta(days=90), "customer_name": "Modern Electric", "product_name": "Rotor", "quantity": 2, "unit_price": 500, "total_amount": 1000},
+        {"transaction_date": base_time + timedelta(days=90), "invoice_id": "ME-001", "customer_name": "Modern Electric", "product_name": "Rotor", "quantity": 2, "unit_price": 500, "total_amount": 1000},
     ]
     repo.bulk_insert_transactions(upload.id, biz.id, txns)
 
@@ -436,9 +436,9 @@ def test_api_sales_upload_preview_and_confirm_flow():
 
     # 1. Preview upload
     csv_rows = [
-        {"Txn Date": "2026-05-01", "Item Name": "PCB Board", "Qty Sold": "20", "Unit Rate": "450", "Total Revenue": "9000", "Customer": "MicroTech"},
-        {"Txn Date": "2026-05-15", "Item Name": "Capacitor", "Qty Sold": "100", "Unit Rate": "5", "Total Revenue": "500", "Customer": "MicroTech"},
-        {"Txn Date": "2026-06-01", "Item Name": "Microcontroller", "Qty Sold": "10", "Unit Rate": "1200", "Total Revenue": "12000", "Customer": "NanoWorks"},
+        {"Txn Date": "2026-05-01", "Invoice No": "MT-001", "Item Name": "PCB Board", "Qty Sold": "20", "Unit Rate": "450", "Total Revenue": "9000", "Customer": "MicroTech"},
+        {"Txn Date": "2026-05-15", "Invoice No": "MT-002", "Item Name": "Capacitor", "Qty Sold": "100", "Unit Rate": "5", "Total Revenue": "500", "Customer": "MicroTech"},
+        {"Txn Date": "2026-06-01", "Invoice No": "NW-001", "Item Name": "Microcontroller", "Qty Sold": "10", "Unit Rate": "1200", "Total Revenue": "12000", "Customer": "NanoWorks"},
     ]
     csv_bytes = _create_sample_sales_csv(csv_rows)
 
@@ -455,6 +455,7 @@ def test_api_sales_upload_preview_and_confirm_flow():
     # 2. Confirm ingestion
     mapping = {
         "transaction_date": "Txn Date",
+        "invoice_id": "Invoice No",
         "product_name": "Item Name",
         "quantity": "Qty Sold",
         "unit_price": "Unit Rate",

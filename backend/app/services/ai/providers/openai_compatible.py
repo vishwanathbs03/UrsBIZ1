@@ -332,15 +332,24 @@ def _to_messages(
     available" — that's a regression that this fix closes.
     """
     _ = clipped_prompt  # kept for API symmetry; the renderer reads request.user_prompt directly
+    general_path = AssistantPromptBuilder.uses_general_answer_path(request)
+    system_msg = (
+        AssistantPromptBuilder.system_message_for_request(request)
+        if general_path
+        else AssistantPromptBuilder.system_message(mode)
+    )
     out: list[dict[str, str]] = [
-        {"role": "system", "content": AssistantPromptBuilder.system_message(mode)},
+        {"role": "system", "content": system_msg},
     ]
-    for turn in request.history:
-        role = turn.role if turn.role in ("user", "assistant") else "user"
-        out.append({"role": role, "content": turn.content})
+    if not general_path:
+        for turn in request.history:
+            role = turn.role if turn.role in ("user", "assistant") else "user"
+            out.append({"role": role, "content": turn.content})
     out.append({
         "role": "user",
-        "content": AssistantPromptBuilder.render_user_message(request),
+        "content": AssistantPromptBuilder.render_user_message(
+            request, include_history=False
+        ),
     })
     return out
 

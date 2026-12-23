@@ -65,6 +65,9 @@ export function ReportPreviewModal({
   onProceedToGenerate,
   isGenerating = false,
 }: ReportPreviewModalProps) {
+  const [showProvenanceDrawer, setShowProvenanceDrawer] = useState(false);
+  const [selectedFormat, setSelectedFormat] = useState<ReportFileFormat>("pdf");
+
   useEffect(() => {
     if (!isOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -78,9 +81,6 @@ export function ReportPreviewModal({
 
   if (!isOpen || !preview) return null;
 
-  const [showProvenanceDrawer, setShowProvenanceDrawer] = useState(false);
-  const [selectedFormat, setSelectedFormat] = useState<ReportFileFormat>("pdf");
-
   const coverageMeta = COVERAGE_BADGE_META[preview.data_coverage_status] || {
     label: preview.data_coverage_status,
     variant: "outline",
@@ -88,11 +88,11 @@ export function ReportPreviewModal({
   };
 
   return (
-    <div role="dialog" aria-modal="true" aria-label="Report Preview" className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 animate-in fade-in duration-200">
+    <div role="dialog" aria-modal="true" aria-label="Report Preview" className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-3 sm:p-4 animate-in fade-in duration-200">
       <div className="relative w-full max-w-4xl max-h-[90vh] bg-card border rounded-2xl shadow-2xl flex flex-col overflow-hidden">
         {/* Header */}
-        <div className="flex items-start justify-between gap-4 p-5 sm:p-6 border-b shrink-0 bg-muted/20">
-          <div className="space-y-1">
+        <div className="flex items-start justify-between gap-4 p-4 sm:p-6 border-b shrink-0 bg-muted/20">
+          <div className="min-w-0 space-y-1">
             <div className="flex items-center gap-2 flex-wrap">
               <Badge variant="outline" className="text-[10px] uppercase font-semibold">
                 {preview.category.replace("_", " ")}
@@ -102,18 +102,20 @@ export function ReportPreviewModal({
               >
                 {coverageMeta.label}
               </span>
-              <div className="flex items-center gap-1 text-xs text-muted-foreground ml-2">
-                <Calendar className="w-3.5 h-3.5" />
+              <div className="flex items-center gap-1 text-xs text-muted-foreground">
+                <Calendar className="w-3.5 h-3.5 shrink-0" />
                 <span>
                   {preview.period_start} to {preview.period_end}
                 </span>
               </div>
             </div>
-            <h3 className="text-xl font-bold text-foreground tracking-tight">{preview.title}</h3>
+            <h3 className="text-lg sm:text-xl font-bold text-foreground tracking-tight break-words">{preview.title}</h3>
           </div>
           <button
+            type="button"
             onClick={onClose}
-            className="p-2 rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground transition-colors min-h-[44px] min-w-[44px] flex items-center justify-center focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2"
+            aria-label="Close report preview"
+            className="shrink-0 p-2 rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground transition-colors min-h-[44px] min-w-[44px] flex items-center justify-center focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2"
           >
             <X className="w-5 h-5" />
           </button>
@@ -126,9 +128,9 @@ export function ReportPreviewModal({
             <div className="p-4 rounded-xl border border-rose-300 dark:border-rose-900/60 bg-rose-500/10 text-rose-800 dark:text-rose-300 flex items-start gap-3">
               <AlertTriangle className="w-5 h-5 shrink-0 mt-0.5 text-rose-600 dark:text-rose-400" />
               <div className="space-y-1 text-xs">
-                <h4 className="font-bold text-sm">Authoritative Sales Data Absent</h4>
+                <h4 className="font-bold text-sm">Required Records Missing</h4>
                 <p>
-                  No transaction records were identified in the specified observation window. Default MSME micro-enterprise benchmark assumptions have been applied to demonstrate structure without fabricating numbers.
+                  No confirmed records were found for the requested scope or observation window. Values are left blank or marked unavailable — no benchmark defaults or fabricated figures were inserted.
                 </p>
               </div>
             </div>
@@ -159,19 +161,31 @@ export function ReportPreviewModal({
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                 {Object.entries(preview.summary_kpis).map(([key, val]) => {
                   const formattedKey = key.replace(/_/g, " ").replace(/\binr\b/i, "(INR)");
-                  const displayVal =
+                  const isInrKey = key.toLowerCase().includes("inr");
+                  const parsedNum =
                     typeof val === "number"
-                      ? val >= 1000
-                        ? `₹${val.toLocaleString()}`
-                        : val.toString()
-                      : String(val);
+                      ? val
+                      : isInrKey && typeof val === "string" && /^-?\d+(\.\d+)?$/.test(val.trim())
+                      ? Number(val.trim())
+                      : null;
+                  const displayVal =
+                    parsedNum !== null && Number.isFinite(parsedNum)
+                      ? isInrKey || /revenue|expenses|cash|profit|amount|balance/i.test(key) && !/pct|rate|count|ratio|percent|days/i.test(key)
+                        ? `${parsedNum < 0 ? "-" : ""}₹${Math.abs(parsedNum).toLocaleString("en-IN", {
+                            minimumFractionDigits: isInrKey ? 2 : 0,
+                            maximumFractionDigits: 2,
+                          })}`
+                        : parsedNum.toString()
+                      : val === null || val === undefined
+                      ? "—"
+                      : key === "comparison_mode" ? String(val).replaceAll("_", " ").toLowerCase() : String(val);
 
                   return (
-                    <div key={key} className="p-3.5 rounded-xl border bg-muted/20 space-y-1">
-                      <span className="text-[11px] font-medium text-muted-foreground capitalize block truncate">
+                    <div key={key} className="min-w-0 p-3.5 rounded-xl border bg-muted/20 space-y-1">
+                      <span className="text-[11px] font-medium text-muted-foreground capitalize block break-words">
                         {formattedKey}
                       </span>
-                      <div className="text-base font-bold text-foreground truncate">{displayVal}</div>
+                      <div className="text-sm sm:text-base font-bold text-foreground break-words [overflow-wrap:anywhere] leading-snug">{displayVal}</div>
                     </div>
                   );
                 })}

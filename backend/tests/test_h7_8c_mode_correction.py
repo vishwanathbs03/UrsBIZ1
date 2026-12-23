@@ -232,12 +232,42 @@ def test_6_open_mode_general_question_without_full_profile():
 
 
 def test_7_open_mode_personalizes_general_question(acme_full_context):
+    """Explicit request for personalization includes active business context in open mode.
+
+    Legacy conflict documented (Prompt 1, 2026-12-19): this test previously passed
+    the standalone definition "What is working capital?" and asserted that Acme's
+    private snapshot was included. Per privacy contract, standalone definitions
+    must exclude private context (covered by
+    test_7b_open_mode_generic_definition_excludes_business_snapshot), while explicit
+    personalization requests keep active business context.
+    """
     builder = AssistantPromptBuilder()
-    req = builder.build(context=acme_full_context, user_prompt="What is working capital?", mode="open")
+    req = builder.build(
+        context=acme_full_context,
+        user_prompt="Explain working capital using my business figures",
+        mode="open",
+    )
     rendered = builder.render_user_message(req)
 
     assert "=== BUSINESS SNAPSHOT ===" in rendered
     assert "Acme Textiles Pvt Ltd" in rendered
+
+
+def test_7b_open_mode_generic_definition_excludes_business_snapshot(acme_full_context):
+    """Standalone generic definition in open mode excludes private business context."""
+    builder = AssistantPromptBuilder()
+    req = builder.build(
+        context=acme_full_context,
+        user_prompt="What is working capital?",
+        mode="open",
+    )
+    rendered = builder.render_user_message(req)
+
+    assert "=== BUSINESS SNAPSHOT ===" not in rendered
+    assert "=== EVIDENCE REGISTRY" not in rendered
+    assert "Acme Textiles Pvt Ltd" not in rendered
+    assert "18,000,000" not in rendered
+    assert "Answer the educational or conceptual" in rendered
 
 
 def test_8_open_mode_does_not_invent_business_numbers(acme_full_context):

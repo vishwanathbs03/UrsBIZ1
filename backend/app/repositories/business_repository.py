@@ -390,6 +390,51 @@ class BusinessRepository:
 # --------------------------------------------------------------------------- #
 
 
+class ActiveBusinessScopedRepo(BusinessRepository):
+    """Read-only BusinessRepository shim bound to an RBAC-verified active business.
+
+    Lets authorized non-owner members (e.g. ANALYST, VIEWER, MANAGER, ADMIN) read
+    derived read-only intelligence endpoints without widening BusinessRepository.get_by_owner().
+    """
+
+    def __init__(self, db: Session, active_business: Business) -> None:
+        super().__init__(db)
+        self._active_business = active_business
+
+    def get_by_owner(self, owner_id: int) -> Business | None:  # noqa: ARG002
+        return self._active_business
+
+    def get_by_id_for_owner(
+        self, business_id: int, owner_id: int  # noqa: ARG002
+    ) -> Business | None:
+        if self._active_business is not None and int(self._active_business.id) == int(business_id):
+            return self._active_business
+        return None
+
+    def exists_for_owner(self, owner_id: int) -> bool:  # noqa: ARG002
+        return self._active_business is not None
+
+
+def resolve_scoped_business_repo(user: Any, db: Session) -> BusinessRepository:
+    """Return a read-only repo bound to the user's RBAC-verified active business.
+
+    Checks ``Permission.DATA_VIEW`` without broadening any role. Raises HTTP 404
+    when the user has no authorized active business (matching BusinessNotFound).
+    """
+    from app.services.rbac_service import Permission, RBACService
+
+    ctx = RBACService.resolve_active_business(user=user, db=db)
+    RBACService.check_permission(ctx.role, Permission.DATA_VIEW)
+    stmt = (
+        select(Business)
+        .where(Business.id == ctx.business.id)
+        .options(*_FULL_LOAD)
+        .execution_options(populate_existing=True)
+    )
+    loaded = db.scalar(stmt) or ctx.business
+    return ActiveBusinessScopedRepo(db, loaded)
+
+
 def _clean(value: str | None) -> str | None:
     """Strip whitespace, coerce empty strings to None."""
     if value is None:

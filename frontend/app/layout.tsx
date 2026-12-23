@@ -46,7 +46,9 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
               "(function(){try{var t=localStorage.getItem('ursbiz.theme');" +
               "if(t==='light'){" +
               "document.documentElement.classList.remove('dark');" +
+              "document.documentElement.classList.add('light');" +
               "}else{" +
+              "document.documentElement.classList.remove('light');" +
               "document.documentElement.classList.add('dark');" +
               "}}catch(e){}})();",
           }}

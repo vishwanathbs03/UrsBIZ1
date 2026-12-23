@@ -20,6 +20,7 @@
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { businessService } from "@/services";
+import { useAuth } from "@/hooks/use-auth";
 import { queryKeys } from "@/lib/query-keys";
 import type {
   BusinessCreate,
@@ -32,9 +33,12 @@ import type {
 // --------------------------------------------------------------------------- //
 
 export function useBusinessQuery() {
+  const { user } = useAuth();
+  const activeBusinessId = user?.active_business_id ?? null;
   return useQuery<BusinessWithCompleteness>({
-    queryKey: queryKeys.business(),
+    queryKey: queryKeys.business(activeBusinessId),
     queryFn: () => businessService.get(),
+    enabled: Boolean(user),
   });
 }
 

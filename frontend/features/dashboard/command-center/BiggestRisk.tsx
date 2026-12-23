@@ -64,7 +64,12 @@ export const BiggestRisk: React.FC<BiggestRiskProps> = ({ twin }) => {
   // localStorage after mount. Server-render gives null; client
   // mount upgrades the priority if relevant.
   const [userConcern, setUserConcern] = useState<string | null>(null);
-  useEffect(() => { setUserConcern(readUserConcern()); }, []);
+  useEffect(() => {
+    setUserConcern(readUserConcern());
+    const onSwitch = () => setUserConcern(null);
+    window.addEventListener("ursbiz:business-changed", onSwitch);
+    return () => window.removeEventListener("ursbiz:business-changed", onSwitch);
+  }, [twin]);
 
   const picked = pickTopRisk(twin);
   // If user concern matches a risk better than the auto-top, promote that one.

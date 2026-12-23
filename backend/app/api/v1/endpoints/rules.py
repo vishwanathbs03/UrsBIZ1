@@ -22,7 +22,7 @@ from app.middleware.auth_deps import get_current_user
 from app.models.user import User
 from app.repositories.business_repository import (
     BusinessNotFound,
-    BusinessRepository,
+    resolve_scoped_business_repo,
 )
 from app.schemas.rules import BusinessRulesResponse
 from app.services.rules import RuleEngineService
@@ -32,8 +32,11 @@ from app.utils.database import get_db
 router = APIRouter(prefix="/business", tags=["business-rules"])
 
 
-def _service(db: Session = Depends(get_db)) -> RuleEngineService:
-    return RuleEngineService(BusinessRepository(db))
+def _service(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> RuleEngineService:
+    return RuleEngineService(resolve_scoped_business_repo(current_user, db))
 
 
 @router.get(

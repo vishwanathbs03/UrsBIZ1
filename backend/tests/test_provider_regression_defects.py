@@ -60,21 +60,144 @@ def test_default_ai_model_is_verified_working():
     }
 
 
-def test_default_ai_provider_is_real_provider():
-    """The committed default ``ai_provider`` must be a real
-    provider (``openai_compatible`` or ``ollama``) — never
-    ``placeholder``. An operator who only sets the API key
-    must get a real provider path, not the deterministic
-    fallback.
+def test_default_ai_provider_is_offline_placeholder(monkeypatch):
+    """Unconfigured installs MUST default to ``AI_PROVIDER=placeholder``
+    (offline deterministic fallback) so zero outbound network calls happen
+    until an operator explicitly opts into ``openai_compatible`` or ``ollama``.
     """
+    import httpx
     from app.config.settings import Settings
+    from app.services.ai.providers.base import (
+        AssistantContext,
+        AssistantContextDna,
+    )
+    from app.services.ai.providers.factory import ProviderFactory
+    from app.services.ai.providers.prompt_builder import AssistantPromptBuilder
+    from app.services.ai.providers.service import AssistantProviderService
+
+    called = []
+
+    def _forbid_network(*args, **kwargs):
+        called.append((args, kwargs))
+        raise AssertionError("Outbound HTTP call forbidden when AI_PROVIDER=placeholder")
+
+    monkeypatch.setattr(httpx.Client, "send", _forbid_network)
 
     s = Settings(_env_file=None)  # type: ignore[call-arg]
-    assert s.ai_provider in {"openai_compatible", "ollama"}, (
-        f"ai_provider default must be a real provider, got "
-        f"{s.ai_provider!r}. The placeholder value routes every "
-        f"chat reply to the deterministic rule engine."
+    assert s.ai_provider == "placeholder", f"Expected offline default 'placeholder', got {s.ai_provider!r}"
+    factory = ProviderFactory(s)
+    assert factory.is_available() is False
+    assert factory.status_reason() == "placeholder"
+
+    ctx = AssistantContext(
+        business_id=1,
+        overall_business_score=68,
+        band="Established",
+        dna=AssistantContextDna(archetype_key="founder_led", archetype_title="Founder-led", match_score=72),
     )
+    svc = AssistantProviderService(
+        context_builder=type("CB", (), {"build": staticmethod(lambda *a, **k: ctx)})(),
+        prompt_builder=AssistantPromptBuilder(),
+        provider_factory=factory,  # type: ignore[arg-type]
+    )
+    resp = svc.generate(owner_id=1, user_prompt="What is my business health?")
+    assert called == [], f"Unexpected outbound calls in placeholder mode: {called}"
+    assert resp.fallback_used is True
+    assert resp.provider_used == "deterministic-fallback"
+    assert resp.generation is not None
+    assert resp.generation.generation_method == "deterministic"
+
+
+def test_explicit_opt_in_providers_route_to_mocked_transport(monkeypatch):
+    """Explicit ``openai_compatible`` and ``ollama`` settings build and route
+    to the matching provider through ``ProviderFactory.build()`` using isolated
+    ``httpx.MockTransport`` handlers (zero external network traffic).
+    """
+    import json
+    import httpx
+    from app.config.settings import Settings
+    from app.services.ai.providers.base import (
+        AssistantContext,
+        AssistantContextDna,
+        AssistantRequest,
+    )
+    from app.services.ai.providers.factory import ProviderFactory
+
+    real_client = httpx.Client
+
+    ctx = AssistantContext(
+        business_id=1,
+        legal_name="Synthetic Co",
+        overall_business_score=68,
+        band="Established",
+        dna=AssistantContextDna(archetype_key="founder_led", archetype_title="Founder-led", match_score=72),
+    )
+    req = AssistantRequest(user_prompt="Summarize score", history=(), context=ctx, mode="grounded")
+
+    seen_oai: list[str] = []
+
+    def _oai_handler(request: httpx.Request) -> httpx.Response:
+        seen_oai.append(str(request.url))
+        if request.method == "GET":
+            return httpx.Response(200, json={"data": [{"id": "mock-model"}]})
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"message": {"content": "Mocked OAI reply (68/100)"}}],
+                "model": "mock-model",
+            },
+        )
+
+    monkeypatch.setattr(
+        httpx,
+        "Client",
+        lambda *a, **kw: real_client(transport=httpx.MockTransport(_oai_handler), timeout=kw.get("timeout", 5.0)),
+    )
+    s_oai = Settings(
+        _env_file=None,  # type: ignore[call-arg]
+        ai_provider="openai_compatible",
+        ai_base_url="https://mock.local/v1/",
+        ai_api_key="test-only-key",
+        ai_model="mock-model",
+        ai_require_schema=False,
+    )
+    p_oai = ProviderFactory(s_oai).build()
+    assert p_oai.name == "openai_compatible"
+    r_oai = p_oai.complete(req)
+    assert any("chat/completions" in u for u in seen_oai), f"Expected OpenAI-compatible route, got {seen_oai}"
+    assert "68/100" in r_oai.body
+    p_oai.close()
+
+    seen_oll: list[str] = []
+
+    def _oll_handler(request: httpx.Request) -> httpx.Response:
+        seen_oll.append(str(request.url))
+        if request.method == "GET":
+            return httpx.Response(200, json={"models": [{"name": "mock-llama"}]})
+        return httpx.Response(
+            200,
+            content=json.dumps({"response": "Mocked Ollama reply (68/100)", "message": {"content": "Mocked Ollama reply (68/100)"}, "done": True}).encode("utf-8"),
+            headers={"content-type": "application/json"},
+        )
+
+    monkeypatch.setattr(
+        httpx,
+        "Client",
+        lambda *a, **kw: real_client(transport=httpx.MockTransport(_oll_handler), timeout=kw.get("timeout", 5.0)),
+    )
+    s_oll = Settings(
+        _env_file=None,  # type: ignore[call-arg]
+        ai_provider="ollama",
+        ollama_base_url="http://mock-ollama.local:11434",
+        ollama_model="mock-llama",
+        ai_require_schema=False,
+    )
+    p_oll = ProviderFactory(s_oll).build()
+    assert p_oll.name == "ollama"
+    r_oll = p_oll.complete(req)
+    assert any("/api/generate" in u or "/api/chat" in u for u in seen_oll), f"Expected Ollama route, got {seen_oll}"
+    assert "68/100" in r_oll.body
+    p_oll.close()
 
 
 def test_default_ai_base_url_is_real_endpoint():
@@ -99,46 +222,25 @@ def _read(path: Path) -> str:
     return path.read_text(encoding="utf-8")
 
 
-def test_deployment_doc_does_not_prescribe_placeholder_as_normal_path():
-    """``docs/DEPLOYMENT_HACKATHON.md`` is the operator-facing
-    deployment guide. It MUST NOT instruct operators to use
-    ``AI_PROVIDER=placeholder`` as the normal judge demo path.
-
-    Earlier the doc shipped an uncommented `AI_PROVIDER=placeholder
-    \\` line at the top of the §3 command block, which is the
-    defect that made every judge chat reply a deterministic
-    rule-engine body. The fix moved the placeholder command to
-    a commented "OFFLINE FALLBACK" block and added a
-    real-provider command at the top.
+def test_deployment_doc_documents_placeholder_default_and_opt_in_providers():
+    """``docs/DEPLOYMENT_HACKATHON.md`` must match ``settings.py`` and
+    ``.env.example``: ``AI_PROVIDER=placeholder`` is the explicit unconfigured
+    offline default, while ``openai_compatible`` and ``ollama`` remain explicit
+    opt-in templates without committed secrets.
     """
     doc_path = Path(__file__).resolve().parents[2] / "docs" / "DEPLOYMENT_HACKATHON.md"
     assert doc_path.is_file(), f"missing doc: {doc_path}"
     text = _read(doc_path)
+    assert "export AI_PROVIDER=placeholder" in text, "Doc must show placeholder as the offline default."
+    assert "OFFLINE SAFE MODE" in text, "Doc must clearly label placeholder as offline safe mode."
+    assert "AI_PROVIDER=openai_compatible" in text, "Doc must keep openai_compatible opt-in template."
+    assert "AI_PROVIDER=ollama" in text, "Doc must keep ollama opt-in template."
 
-    # The doc must still mention placeholder (so operators know
-    # the option exists) — but it must be clearly marked as the
-    # OFFLINE / LAST-RESORT path, not the normal judge path.
-    # We assert that EVERY uncommented occurrence of
-    # ``AI_PROVIDER=placeholder`` is inside a commented
-    # bash block (begins with `#`).
-    lines = text.splitlines()
-    bad: list[tuple[int, str]] = []
-    in_bash_block = False
-    for i, line in enumerate(lines, start=1):
-        stripped = line.lstrip()
-        if stripped.startswith("```bash"):
-            in_bash_block = True
-            continue
-        if in_bash_block and stripped.startswith("```"):
-            in_bash_block = False
-            continue
-        if "AI_PROVIDER=placeholder" in line and not line.lstrip().startswith("#"):
-            bad.append((i, line))
-    assert not bad, (
-        "AI_PROVIDER=placeholder appears as an uncommented line "
-        f"in docs/DEPLOYMENT_HACKATHON.md; the judge demo must "
-        f"use a real provider. Offending lines: {bad}"
-    )
+    env_path = Path(__file__).resolve().parents[1] / ".env.example"
+    env_text = _read(env_path)
+    assert "\nAI_PROVIDER=placeholder" in env_text, ".env.example must default AI_PROVIDER=placeholder."
+    assert "# AI_PROVIDER=openai_compatible" in env_text
+    assert "# AI_PROVIDER=ollama" in env_text
 
 
 def test_deployment_doc_prescribes_a_real_provider_template():

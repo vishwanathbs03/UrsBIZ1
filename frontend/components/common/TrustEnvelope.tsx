@@ -35,7 +35,6 @@
  * No external deps. The renderer is a pure function over the
  * envelope; the parent page provides the values.
  */
-import { ReactNode } from "react";
 import { ChevronDown, ChevronRight, ShieldCheck } from "lucide-react";
 import { useState } from "react";
 import { cn } from "@/lib/utils";

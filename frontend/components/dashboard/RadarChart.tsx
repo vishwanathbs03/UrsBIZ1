@@ -51,19 +51,26 @@ export function RadarChart({
 
   const cx = size / 2;
   const cy = size / 2;
-  const radius = (size / 2) * 0.78; // leave room for labels
+  const radius = (size / 2) * 0.68; // generous margin for full axis labels
   const labelInset = 14;
+  const padX = 76;
+  const padY = 24;
   const axes = safe.length;
 
   // Build polygon points for the data shape.
   const dataPoints = safe.map((d, i) => {
     const angle = (Math.PI * 2 * i) / axes - Math.PI / 2;
+    const cos = Math.cos(angle);
+    const sin = Math.sin(angle);
     const r = clamp01(d.value / max) * radius;
+    const textAnchor: "start" | "middle" | "end" =
+      cos > 0.25 ? "start" : cos < -0.25 ? "end" : "middle";
     return {
-      x: cx + Math.cos(angle) * r,
-      y: cy + Math.sin(angle) * r,
-      labelX: cx + Math.cos(angle) * (radius + labelInset),
-      labelY: cy + Math.sin(angle) * (radius + labelInset),
+      x: cx + cos * r,
+      y: cy + sin * r,
+      labelX: cx + cos * (radius + labelInset),
+      labelY: cy + sin * (radius + labelInset),
+      textAnchor,
       axis: d.axis,
       value: d.value,
     };
@@ -75,8 +82,8 @@ export function RadarChart({
     <svg
       role="img"
       aria-label={ariaLabel}
-      viewBox={`0 0 ${size} ${size}`}
-      className={cn("h-auto w-full max-w-full", className)}
+      viewBox={`${-padX} ${-padY} ${size + padX * 2} ${size + padY * 2}`}
+      className={cn("h-auto w-full max-w-full overflow-visible", className)}
     >
       {/* Concentric grid rings */}
       <g>
@@ -144,11 +151,11 @@ export function RadarChart({
             key={`${id}-label-${i}`}
             x={p.labelX}
             y={p.labelY}
-            textAnchor="middle"
+            textAnchor={p.textAnchor}
             dominantBaseline="middle"
             className="fill-muted-foreground text-[10px] font-medium"
           >
-            {truncate(p.axis, 14)}
+            {truncate(p.axis, 20)}
           </text>
         ))}
       </g>

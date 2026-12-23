@@ -242,6 +242,17 @@ class CalculateMetricsArgs(BaseModel):
     params: dict[str, Any] = Field(default_factory=dict)
 
 
+class WeeklyCashReviewArgs(BaseModel):
+    """Read-only args for ``get_weekly_cash_review`` (R31)."""
+
+    model_config = ConfigDict(extra="forbid")
+    as_of_local: str | None = Field(default=None, max_length=64)
+    horizon_days: int = Field(default=7, ge=1, le=14)
+    hypothetical_invoice_ref: str | None = Field(default=None, max_length=64)
+    hypothetical_receipt_on: str | None = Field(default=None, max_length=32)
+    hypothetical_amount_inr: str | None = Field(default=None, max_length=32)
+
+
 # Tools that take NO arguments: empty BaseModel with extra="forbid"
 # would still require `{}`; we keep the public class around for
 # clarity but don't gate the router on it — step 2 of the
@@ -273,4 +284,5 @@ __all__ = [
     "SearchSchemesArgs",
     "BusinessComparisonArgs",
     "CalculateMetricsArgs",
+    "WeeklyCashReviewArgs",
 ]

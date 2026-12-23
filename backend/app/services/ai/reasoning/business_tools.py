@@ -232,7 +232,15 @@ class ActionBoardTool:
         t0 = time.perf_counter()
         try:
             service = self._service_factory(self._repo)
-            board = service.get_board(owner_id)
+            business_id = getattr(context, "business_id", None)
+            if business_id is None:
+                try:
+                    b = self._repo.get_by_owner(owner_id)
+                    if b is not None:
+                        business_id = b.id
+                except Exception:
+                    business_id = None
+            board = service.get_board(owner_id, business_id=business_id)
             return _ok(self.name, board, t0)
         except BusinessNotFound:
             return _skipped(self.name, "business_not_found")
@@ -255,8 +263,10 @@ def _make_action_item_repo(business_repo: BusinessRepository) -> Any:
         # in a BusinessRepository bound to a SQLAlchemy
         # session; we resolve the same session and build an
         # ActionItemRepository against it.
-        session = getattr(business_repo, "_session", None) or getattr(
-            business_repo, "session", None
+        session = (
+            getattr(business_repo, "_db", None)
+            or getattr(business_repo, "_session", None)
+            or getattr(business_repo, "session", None)
         )
         if session is not None:
             from app.repositories.action_item_repository import (
@@ -275,8 +285,10 @@ def _make_action_item_repo(business_repo: BusinessRepository) -> Any:
             ActionItemRepository,
         )
 
-        session = getattr(business_repo, "_session", None) or getattr(
-            business_repo, "session", None
+        session = (
+            getattr(business_repo, "_db", None)
+            or getattr(business_repo, "_session", None)
+            or getattr(business_repo, "session", None)
         )
         return ActionItemRepository(session) if session is not None else None
     except Exception:  # noqa: BLE001

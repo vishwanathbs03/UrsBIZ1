@@ -13,7 +13,7 @@ from fastapi.responses import JSONResponse
 from app.api.v1 import api_router
 from app.config.logging import configure_logging, get_logger
 import os
-from app.config.settings import get_settings, validate_security_settings
+from app.config.settings import get_settings, require_production_configuration, validate_security_settings
 from app.middleware.cors import install_cors
 from app.middleware.performance import install_performance
 from app.middleware.security import install_security
@@ -29,6 +29,7 @@ logger = get_logger(__name__)
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     """Application lifespan handler — prints a [PASS]/[FAIL] boot summary."""
     settings = get_settings()
+    require_production_configuration(settings)
     configure_logging(settings.log_level)
     configure_structured_logging(settings.log_level)
     logger.info("Starting %s v%s (env=%s)", settings.app_name, settings.app_version, settings.app_env)
@@ -64,28 +65,34 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     # 3. Database reachable + schema bootstrap
     bootstrap_failed: Exception | None = None
     try:
-        from app.utils.database import EXPECTED_HEAD_REVISION, get_current_revision
+        from app.utils.database import (
+            bootstrap_schema,
+            get_current_revision,
+            resolve_expected_head_revision,
+        )
 
+        expected_head = resolve_expected_head_revision()
         before = get_current_revision()
         created = bootstrap_schema()
         after = get_current_revision()
         _check(
             "Database Connected",
             True,
-            f"url=...{str(settings.database_url)[-30:]}",
+            "connection established",
         )
         _check(
             "Migrations Applied",
-            after == EXPECTED_HEAD_REVISION,
+            after == expected_head,
             (
-                f"revision={after or '<none>'} expected={EXPECTED_HEAD_REVISION} "
+                f"revision={after or '<none>'} expected={expected_head} "
                 f"({'bootstrap upgraded' if created else 'no upgrade needed'})"
             ),
         )
     except Exception as exc:
         bootstrap_failed = exc
-        _check("Database Connected", False, str(exc))
-        _check("Migrations Applied", False, f"schema bootstrap failed — {type(exc).__name__}: {exc}")
+        logger.error("Schema bootstrap/migration failed (%s)", type(exc).__name__)
+        _check("Database Connected", False, type(exc).__name__)
+        _check("Migrations Applied", False, "Review the configured database and migration history.")
 
     # 4. Security warnings
     warnings = validate_security_settings(settings)
@@ -93,8 +100,13 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         logger.warning("security: %s", warning)
     _check("Security Config", not any("production" in w for w in warnings), "see warnings above" if warnings else "")
 
-    if settings.is_production and not getattr(settings, "connector_encryption_key", "") and not os.environ.get("CONNECTOR_ENCRYPTION_KEY"):
-        raise RuntimeError("CRITICAL: CONNECTOR_ENCRYPTION_KEY must be configured in production. Server startup is refused to prevent using an insecure fallback key.")
+    if bootstrap_failed is not None and (settings.is_production or os.getenv("URSBIZ_STRICT_MIGRATIONS") == "1"):
+        raise RuntimeError(
+            f"CRITICAL: Startup aborted because database schema migrations failed ({type(bootstrap_failed).__name__})."
+        ) from None
+
+    if settings.is_production and (not expected_head or after != expected_head):
+        raise RuntimeError("Database revision differs from the expected application head.")
 
     print(f"[PASS] API Ready — http://{settings.app_host}:{settings.app_port}/docs", flush=True)
     print("", flush=True)

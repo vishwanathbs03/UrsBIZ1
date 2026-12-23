@@ -1,0 +1,49 @@
+# Ensure deterministic LF checkouts across platforms regardless of core.autocrlf.
+* text=auto eol=lf
+
+# Explicitly pin the 26 normalized CSV fixtures/templates and Wave 2 Markdown docs to LF.
+backend/tests/fixtures/cash/alternative_outcomes.csv text eol=lf
+backend/tests/fixtures/cash/cleared_allocations.csv text eol=lf
+backend/tests/fixtures/cash/invoice_register.csv text eol=lf
+backend/tests/fixtures/cash/obligations.csv text eol=lf
+backend/tests/fixtures/cash/opening_cash.csv text eol=lf
+backend/tests/fixtures/cash/promises.csv text eol=lf
+backend/tests/fixtures/repeat/T01_anonymous.csv text eol=lf
+backend/tests/fixtures/repeat/T02_identified_once.csv text eol=lf
+backend/tests/fixtures/repeat/T03_two_lines.csv text eol=lf
+backend/tests/fixtures/repeat/T04_two_bills.csv text eol=lf
+backend/tests/fixtures/repeat/T05_mixed.csv text eol=lf
+backend/tests/fixtures/repeat/T06_same_name.csv text eol=lf
+docs/WAVE_2_FINAL_ARCHITECTURE_PROPOSAL_v3.1.md text eol=lf
+docs/WAVE_2_FINAL_ARCHITECTURE_PROPOSAL_v3.3.md text eol=lf
+docs/WAVE_2_FINAL_ARCHITECTURE_PROPOSAL_v3.4.md text eol=lf
+docs/WAVE_2_v3.4_AUDIT_RESOLUTION_REGISTER.md text eol=lf
+docs/WAVE_2_v3.4_AUDIT_RESOLUTION_REGISTER_v2.1.md text eol=lf
+docs/pilot/examples/buyer_codes.csv text eol=lf
+docs/pilot/examples/check_receipts.csv text eol=lf
+docs/pilot/examples/opening_conflict.csv text eol=lf
+frontend/public/templates/cash/cleared_allocations.csv text eol=lf
+frontend/public/templates/cash/obligations.csv text eol=lf
+frontend/public/templates/cash/open_bills.csv text eol=lf
+frontend/public/templates/cash/opening_cash.csv text eol=lf
+frontend/public/templates/cash/promises.csv text eol=lf
+frontend/public/templates/cash/receipt_check.csv text eol=lf
+
+# Preserve binary assets, UTF-16 LE docs, and historical raw v3.2 baseline byte-for-byte.
+*.png binary
+*.pdf binary
+*.pptx binary
+*.ttf binary
+docs/WAVE_2_FINAL_ARCHITECTURE_PROPOSAL_v3.2.md -text
+docs/AGENT_RULES.md -text
+docs/BUSINESS_DNA_ENGINE.md -text
+docs/BUSINESS_INTELLIGENCE_ENGINE.md -text
+docs/BUSINESS_SCORE_ENGINE.md -text
+docs/HACKATHON_VISION.md -text
+docs/KNOWLEDGE_BASE_SPECIFICATION.md -text
+docs/MILESTONE_HISTORY.md -text
+docs/PEER_BENCHMARK_ENGINE.md -text
+docs/PROJECT_CONTEXT.md -text
+docs/PROMPT_ENGINEERING_GUIDE.md -text
+docs/ROADMAP.md -text
+docs/RULE_ENGINE_SPECIFICATION.md -text

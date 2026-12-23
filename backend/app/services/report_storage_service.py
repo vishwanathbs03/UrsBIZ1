@@ -52,7 +52,7 @@ class ReportStorageService:
             self._base_path.mkdir(parents=True, exist_ok=True)
             return
 
-        default_dir = Path(os.path.join("backend", "storage", "reports")).resolve()
+        default_dir = (Path(__file__).resolve().parents[2] / "storage" / "reports").resolve()
         try:
             default_dir.mkdir(parents=True, exist_ok=True)
             self._base_path = default_dir

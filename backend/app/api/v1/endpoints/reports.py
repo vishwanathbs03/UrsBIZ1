@@ -80,7 +80,7 @@ def preview_report(
     RBACService.check_permission(ctx.role, Permission.DATA_VIEW)
     service = ReportExportService(db)
     try:
-        return service.preview_report(ctx.business, req)
+        return service.preview_report(ctx.business, req, role_name=ctx.role.value)
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
@@ -105,7 +105,9 @@ def generate_report(
     service = ReportExportService(db)
     client_ip = request.client.host if request.client else None
     try:
-        report = service.generate_report(ctx.business, current_user, req, client_ip=client_ip)
+        report = service.generate_report(
+            ctx.business, current_user, req, client_ip=client_ip, role_name=ctx.role.value
+        )
         return service.get_report_detail(ctx.business.id, report.report_id)
     except ValueError as exc:
         raise HTTPException(

@@ -87,49 +87,64 @@ class ConversationalRecommendationAdvisor:
         )
 
         if intent in ("customer_retention_concentration", "sales_revenue_diagnostics"):
-            if has_sales and ctx.customers.top_customers_by_revenue:
-                top1 = ctx.customers.top_customers_by_revenue[0]
-                top1_rev = top1.get("revenue", 0.0)
-                top1_pct = (top1_rev / total_rev) * 100.0 if total_rev > 0 else 0.0
-                top1_name = top1.get("customer_name") or "Primary Customer"
+            if has_sales:
+                if ctx.customers.top_customers_by_revenue:
+                    top1 = ctx.customers.top_customers_by_revenue[0]
+                    top1_rev = top1.get("revenue", 0.0)
+                    top1_pct = (top1_rev / total_rev) * 100.0 if total_rev > 0 else 0.0
+                    top1_name = top1.get("customer_name") or "Primary Customer"
 
-                evidence.append(
-                    f"Top client '{top1_name}' contributes ₹{top1_rev:,.0f} across recorded transactions"
-                )
-                calculations.append(
-                    CalculationStep(
-                        name="Top Client Revenue Concentration Share",
-                        formula=f"₹{top1_rev:,.0f} / ₹{total_rev:,.0f}",
-                        result=f"{top1_pct:.1f}% of total revenue",
-                    )
-                )
-
-                if len(ctx.customers.top_customers_by_revenue) >= 3:
-                    top3 = ctx.customers.top_customers_by_revenue[:3]
-                    top3_rev = sum(c.get("revenue", 0.0) for c in top3)
-                    top3_pct = (top3_rev / total_rev) * 100.0
                     evidence.append(
-                        f"Top 3 clients account for ₹{top3_rev:,.0f} of total business turnover"
+                        f"Top client '{top1_name}' contributes ₹{top1_rev:,.0f} across recorded transactions"
                     )
                     calculations.append(
                         CalculationStep(
-                            name="Top 3 Cumulative Revenue Dependency",
-                            formula=f"₹{top3_rev:,.0f} / ₹{total_rev:,.0f}",
-                            result=f"{top3_pct:.1f}% of total sales",
+                            name="Top Client Revenue Concentration Share",
+                            formula=f"₹{top1_rev:,.0f} / ₹{total_rev:,.0f}",
+                            result=f"{top1_pct:.1f}% of total revenue",
                         )
                     )
 
-                repeat_pct = ctx.customers.repeat_rate_pct
-                evidence.append(
-                    f"Repeat customer purchase rate: {repeat_pct:.1f}% ({ctx.customers.repeat_customers} of {ctx.customers.total_customers} clients)"
-                )
-                calculations.append(
-                    CalculationStep(
-                        name="Customer Repeat Purchase Ratio",
-                        formula=f"{ctx.customers.repeat_customers} repeat buyers / {ctx.customers.total_customers} total buyers",
-                        result=f"{repeat_pct:.1f}%",
+                    if len(ctx.customers.top_customers_by_revenue) >= 3:
+                        top3 = ctx.customers.top_customers_by_revenue[:3]
+                        top3_rev = sum(c.get("revenue", 0.0) for c in top3)
+                        top3_pct = (top3_rev / total_rev) * 100.0
+                        evidence.append(
+                            f"Top 3 clients account for ₹{top3_rev:,.0f} of total business turnover"
+                        )
+                        calculations.append(
+                            CalculationStep(
+                                name="Top 3 Cumulative Revenue Dependency",
+                                formula=f"₹{top3_rev:,.0f} / ₹{total_rev:,.0f}",
+                                result=f"{top3_pct:.1f}% of total sales",
+                            )
+                        )
+                    follow_ups.append(
+                        f"Do you have confirmed written contracts with '{top1_name}' for the upcoming fiscal quarter?"
                     )
-                )
+                else:
+                    evidence.append(
+                        f"Verified sales ledger has ₹{total_rev:,.0f} in revenue, with no identified customer accounts (walk-in rows only)."
+                    )
+
+                repeat_pct = ctx.customers.repeat_rate_pct
+                elig_buyers = ctx.customers.eligible_buyers or ctx.customers.total_customers
+                if repeat_pct is not None and elig_buyers > 0:
+                    evidence.append(
+                        f"Repeat customer purchase rate: {repeat_pct:.1f}% ({ctx.customers.repeat_customers} of {elig_buyers} eligible identified buyers)"
+                    )
+                    calculations.append(
+                        CalculationStep(
+                            name="Customer Repeat Purchase Ratio",
+                            formula=f"{ctx.customers.repeat_customers} repeat buyers / {elig_buyers} eligible identified buyers",
+                            result=f"{repeat_pct:.1f}%",
+                        )
+                    )
+                else:
+                    reason_lbl = ctx.customers.repeat_rate_unavailable_reason or "no_eligible_identified_buyers"
+                    evidence.append(
+                        f"Repeat customer purchase rate: Unavailable ({reason_lbl.replace('_', ' ')})."
+                    )
 
                 declining = ctx.customers.declining_customers
                 if declining:
@@ -141,10 +156,7 @@ class ConversationalRecommendationAdvisor:
                     "Master service agreement expiration dates and client satisfaction metrics are external variables not recorded in the ledger."
                 )
                 follow_ups.append(
-                    f"Would you like to simulate a 15% customer retention campaign in the What-If Simulator?"
-                )
-                follow_ups.append(
-                    f"Do you have confirmed written contracts with '{top1_name}' for the upcoming fiscal quarter?"
+                    "Would you like to simulate a 15% customer retention campaign in the What-If Simulator?"
                 )
             else:
                 data_gaps.append(

@@ -67,6 +67,9 @@ export const TopRisks: React.FC<TopRisksProps> = ({ intelligence }) => {
 
   useEffect(() => {
     setConcern(readUserConcernFromSession());
+    const onSwitch = () => setConcern(null);
+    window.addEventListener("ursbiz:business-changed", onSwitch);
+    return () => window.removeEventListener("ursbiz:business-changed", onSwitch);
   }, []);
 
   if (!intelligence) return null;

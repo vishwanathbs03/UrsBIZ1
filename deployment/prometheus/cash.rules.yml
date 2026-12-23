@@ -1,0 +1,31 @@
+# Local evaluation only. Thresholds are starting points for a synthetic rehearsal.
+groups:
+  - name: ursbiz-weekly-cash
+    interval: 30s
+    rules:
+      - record: ursbiz:cash_preview_count:15m
+        expr: sum(increase(atlas_http_request_duration_seconds_count{method="POST",endpoint="/api/v1/finance/imports/preview"}[15m]))
+      - record: ursbiz:cash_preview_seconds:p50
+        expr: histogram_quantile(0.50, sum by (le) (rate(atlas_http_request_duration_seconds_bucket{method="POST",endpoint="/api/v1/finance/imports/preview"}[15m])))
+      - record: ursbiz:cash_preview_seconds:p95
+        expr: histogram_quantile(0.95, sum by (le) (rate(atlas_http_request_duration_seconds_bucket{method="POST",endpoint="/api/v1/finance/imports/preview"}[15m])))
+      - alert: UrsBizSlowCashPreview
+        expr: (ursbiz:cash_preview_seconds:p95 > 2) and (ursbiz:cash_preview_count:15m >= 20)
+        for: 5m
+        labels:
+          severity: warning
+          owner: backend
+          operation: cash_preview
+        annotations:
+          summary: "Cash preview p95 above two seconds for five minutes"
+          action: "Check parser latency, upload size and database health. Keep affected imports in preview."
+      - alert: UrsBizCashPreviewServerErrors
+        expr: sum(increase(atlas_http_requests_total{method="POST",endpoint="/api/v1/finance/imports/preview",status=~"5.."}[10m])) >= 3
+        for: 1m
+        labels:
+          severity: critical
+          owner: backend
+          operation: cash_preview
+        annotations:
+          summary: "Repeated server errors during cash preview"
+          action: "Pause confirmations. Check the database and reproduce on a synthetic file before retrying."

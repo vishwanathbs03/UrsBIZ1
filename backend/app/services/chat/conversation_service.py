@@ -173,12 +173,34 @@ class ConversationService:
 
     # ---- CRUD -------------------------------------------------------- #
 
-    def list_sessions(self, *, owner_id: int) -> list[dict]:
-        sessions = self._repo.list_sessions(owner_id=owner_id)
+    def list_sessions(
+        self,
+        *,
+        owner_id: int,
+        business_id: int | None = None,
+        strict_business_scope: bool = False,
+    ) -> list[dict]:
+        sessions = self._repo.list_sessions(
+            owner_id=owner_id,
+            business_id=business_id,
+            strict_business_scope=strict_business_scope,
+        )
         return [_session_summary(s) for s in sessions]
 
-    def get_session(self, *, owner_id: int, session_id: int) -> dict:
-        session = self._repo.get_session(owner_id=owner_id, session_id=session_id)
+    def get_session(
+        self,
+        *,
+        owner_id: int,
+        session_id: int,
+        business_id: int | None = None,
+        strict_business_scope: bool = False,
+    ) -> dict:
+        session = self._repo.get_session(
+            owner_id=owner_id,
+            session_id=session_id,
+            business_id=business_id,
+            strict_business_scope=strict_business_scope,
+        )
         if session is None:
             raise ChatSessionNotFound(
                 f"Session {session_id} not found for owner {owner_id}"
@@ -186,14 +208,30 @@ class ConversationService:
         return _session_detail(session)
 
     def create_session(
-        self, *, owner_id: int, title: str = ""
+        self,
+        *,
+        owner_id: int,
+        title: str = "",
+        business_id: int | None = None,
     ) -> dict:
-        session = self._repo.create_session(owner_id=owner_id, title=title)
+        session = self._repo.create_session(
+            owner_id=owner_id, title=title, business_id=business_id
+        )
         return _session_detail(session)
 
-    def delete_session(self, *, owner_id: int, session_id: int) -> bool:
+    def delete_session(
+        self,
+        *,
+        owner_id: int,
+        session_id: int,
+        business_id: int | None = None,
+        strict_business_scope: bool = False,
+    ) -> bool:
         deleted = self._repo.delete_session(
-            owner_id=owner_id, session_id=session_id
+            owner_id=owner_id,
+            session_id=session_id,
+            business_id=business_id,
+            strict_business_scope=strict_business_scope,
         )
         if not deleted:
             raise ChatSessionNotFound(
@@ -209,30 +247,31 @@ class ConversationService:
         content: str,
         mode: str = "grounded",
         language: str = "en",
+        active_business_id: int | None = None,
+        strict_business_scope: bool = False,
     ) -> AppendResult:
         """Append a user message + the assistant's reply.
 
-        1. Load the session (404 if not found).
-        2. Insert the user message.
-        3. Compose the rolling context from the last N turns.
-        4. Build the AssistantContext via the existing
-           Part 2 context builder.
-        5. Call the AssistantProviderService.
-        6. Insert the assistant message.
-        7. Refresh the session title / summary / last_model /
-           fallback_used / message_count.
-
-        ``mode`` (H7.8C) selects the hybrid assistant mode.
-        ``"grounded"`` is the default — evidence-bounded.
-        ``"open"`` is the permissive general-purpose mode.
-        The mode is forwarded to the provider so the prompt
-        builder, grounding validator, and response schema all
-        line up.
+        Enforces authorised active-business session scope BEFORE the first write.
+        Cross-business or legacy (business_id=NULL) threads are refused when a
+        business scope is active — never mutated or relabelled.
         """
-        session = self._repo.get_session(owner_id=owner_id, session_id=session_id)
+        session = self._repo.get_session(
+            owner_id=owner_id,
+            session_id=session_id,
+            business_id=active_business_id,
+            strict_business_scope=strict_business_scope,
+        )
         if session is None:
             raise ChatSessionNotFound(
                 f"Session {session_id} not found for owner {owner_id}"
+            )
+        if (
+            active_business_id is not None
+            and getattr(session, "business_id", None) != active_business_id
+        ):
+            raise ChatSessionNotFound(
+                f"Session {session_id} not found in active business scope"
             )
 
         # 1. Insert the user message.
@@ -243,12 +282,26 @@ class ConversationService:
             kind="",
         )
 
-        # 2. Compose rolling history. Use every existing
-        #    message *before* the user message we just added.
-        history = self._build_history(session, exclude_message_id=user_msg.id)
-
-        # 3. Build the assistant context via Part 2.
+        # 2. Build the assistant context via Part 2.
         context = self._assistant.build_context(owner_id=owner_id)
+
+        # 3. Compose rolling history only within the same business scope.
+        #    When the user switched from business A to business B, prior turns
+        #    stored in business A's session must never reach business B's prompt.
+        effective_biz_id = (
+            active_business_id
+            if active_business_id is not None
+            else (getattr(context, "business_id", None) or None)
+        )
+        session_biz_id = getattr(session, "business_id", None)
+        if (
+            session_biz_id is not None
+            and effective_biz_id is not None
+            and int(session_biz_id) != int(effective_biz_id)
+        ):
+            history = ()
+        else:
+            history = self._build_history(session, exclude_message_id=user_msg.id)
 
         # 3.5. Sprint AI-5 — Business Scenario Copilot.
         scenario_envelope = self._maybe_build_scenario_analysis(
@@ -266,6 +319,7 @@ class ConversationService:
             proactive_rows = ()
 
         # 3.9. SPRINT AI-12 — Evidence Requirement Planner.
+        qu = None
         try:
             qu = understand_question(content, context)
             evidence_requirements = plan_evidence_requirements(qu)
@@ -273,8 +327,13 @@ class ConversationService:
             evidence_requirements = None
 
         # 4. Sprint 7 Part 4 — retrieve, rank, build citations.
+        #    Skip business-profile boosts on standalone educational definitions.
         knowledge_ctx = None
-        if self._knowledge is not None:
+        if self._knowledge is not None and not (
+            qu is not None
+            and getattr(qu, "is_purely_educational", False)
+            and not getattr(qu, "is_business_specific", True)
+        ):
             owner_context = self._build_owner_context(context)
             knowledge_ctx = self._knowledge.retrieve(
                 query=content,

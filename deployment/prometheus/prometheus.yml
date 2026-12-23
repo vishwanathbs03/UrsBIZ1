@@ -10,8 +10,7 @@
 # Grafana dashboard can filter by job if a second backend is added
 # later (e.g. for a blue/green split).
 #
-# Alerting is intentionally disabled — Sprint 8 Part 2 is
-# observability-only; alert routing is out of scope.
+# Rules evaluate locally. No external notification receiver is configured.
 # =============================================================================
 
 global:
@@ -24,6 +23,9 @@ global:
   external_labels:
     cluster: atlas-ai
     env: production
+
+rule_files:
+  - /etc/prometheus/cash.rules.yml
 
 scrape_configs:
   - job_name: atlas-backend

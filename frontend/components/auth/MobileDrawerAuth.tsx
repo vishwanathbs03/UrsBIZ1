@@ -3,9 +3,10 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
-import { LogOut } from "lucide-react";
+import { Building2, LogOut } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useAuth } from "@/hooks/use-auth";
+import { ProfilePanel } from "@/features/profile/ProfilePanel";
 
 interface MobileDrawerAuthProps {
   onAction?: () => void;
@@ -13,12 +14,13 @@ interface MobileDrawerAuthProps {
 
 /**
  * Footer of the mobile drawer: shows the public CTAs when logged out
- * and a sign-out button when logged in.
+ * and ProfilePanel access + sign-out button when logged in.
  */
 export function MobileDrawerAuth({ onAction }: MobileDrawerAuthProps) {
   const { status, user, logout } = useAuth();
   const router = useRouter();
   const [busy, setBusy] = useState(false);
+  const [profileOpen, setProfileOpen] = useState(false);
 
   const handleSignOut = async () => {
     setBusy(true);
@@ -39,6 +41,18 @@ export function MobileDrawerAuth({ onAction }: MobileDrawerAuthProps) {
           <p className="font-medium text-foreground">{user.full_name}</p>
           <p className="text-xs text-muted-foreground">{user.email}</p>
         </div>
+        <Button
+          type="button"
+          variant="secondary"
+          className="w-full"
+          onClick={() => setProfileOpen(true)}
+          aria-haspopup="dialog"
+          aria-expanded={profileOpen}
+        >
+          <Building2 className="size-4" aria-hidden="true" />
+          Businesses &amp; Profile
+        </Button>
+        <ProfilePanel open={profileOpen} onOpenChange={setProfileOpen} />
         <Button
           variant="outline"
           className="w-full"

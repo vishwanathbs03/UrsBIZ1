@@ -21,7 +21,7 @@ from app.middleware.auth_deps import get_current_user
 from app.models.user import User
 from app.repositories.business_repository import (
     BusinessNotFound,
-    BusinessRepository,
+    resolve_scoped_business_repo,
 )
 from app.schemas.intelligence import BusinessIntelligenceResponse
 from app.services.intelligence import IntelligenceService
@@ -31,8 +31,11 @@ from app.utils.database import get_db
 router = APIRouter(prefix="/business", tags=["business-intelligence"])
 
 
-def _service(db: Session = Depends(get_db)) -> IntelligenceService:
-    return IntelligenceService(BusinessRepository(db))
+def _service(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> IntelligenceService:
+    return IntelligenceService(resolve_scoped_business_repo(current_user, db))
 
 
 @router.get(

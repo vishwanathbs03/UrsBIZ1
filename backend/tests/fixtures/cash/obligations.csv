@@ -1,0 +1,3 @@
+id,description,due_date,amount_inr,state
+O-01,Supplier bill,2026-12-16,45000,CONFIRMED
+O-02,Payroll total,2026-12-18,25000,CONFIRMED

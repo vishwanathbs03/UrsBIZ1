@@ -11,7 +11,7 @@
  */
 
 import { useEffect, useState } from "react";
-import { Building2, RefreshCcw, Sparkles, Trash2 } from "lucide-react";
+import { Building2, Download, RefreshCcw, Sparkles, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ApiError, chatService, type ChatProviderStatus } from "@/services/chat-service";
 import { UrsBizIcon } from "@/components/common/Logo";
@@ -23,6 +23,7 @@ interface AssistantHeaderProps {
   isFetching: boolean;
   onRefresh: () => void;
   onClear: () => void;
+  onExport?: () => void;
   messageCount: number;
   /** Optional right-aligned controls (e.g. server-history toggle). */
   rightSlot?: React.ReactNode;
@@ -63,6 +64,7 @@ export function AssistantHeader({
   isFetching,
   onRefresh,
   onClear,
+  onExport,
   messageCount,
   rightSlot,
 }: AssistantHeaderProps) {
@@ -95,24 +97,24 @@ export function AssistantHeader({
   const providerState = toProviderState(providerStatus, providerError);
 
   return (
-    <header className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border/70 bg-card/60 px-4 py-3 shadow-xs backdrop-blur-sm">
+    <header className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-border/70 bg-card/60 px-3 py-2.5 shadow-xs backdrop-blur-sm sm:gap-3 sm:px-4 sm:py-3">
       {/* Title & Live Status */}
-      <div className="flex items-center gap-3">
+      <div className="flex min-w-0 items-center gap-2.5 sm:gap-3">
         <UrsBizIcon size={34} />
-        <div>
+        <div className="min-w-0">
           <div className="flex items-center gap-2">
-            <h1 className="text-sm font-bold tracking-tight text-foreground sm:text-base">
+            <h1 className="truncate text-sm font-bold tracking-tight text-foreground sm:text-base">
               {t("assistant.title")}
             </h1>
             <span className="hidden rounded-md bg-primary/10 px-1.5 py-0.5 text-[10px] font-semibold text-primary sm:inline-block">
               AI
             </span>
           </div>
-          <div className="flex items-center gap-2 pt-0.5 text-xs text-muted-foreground">
+          <div className="flex flex-wrap items-center gap-2 pt-0.5 text-xs text-muted-foreground">
             <ProviderStatusPill state={providerState} />
             {lastAnalyzedAt && (
               <>
-                <span className="text-border">·</span>
+                <span className="hidden text-border sm:inline">·</span>
                 <span className="hidden items-center gap-1 text-[11px] sm:inline-flex">
                   <Building2 className="size-3 text-muted-foreground" aria-hidden="true" />
                   {formatTimestamp(lastAnalyzedAt)}
@@ -124,7 +126,7 @@ export function AssistantHeader({
       </div>
 
       {/* Right Controls */}
-      <div className="flex items-center gap-2">
+      <div className="flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1.5 sm:gap-2">
         {rightSlot}
         <Button
           type="button"
@@ -141,6 +143,21 @@ export function AssistantHeader({
           />
           <span className="hidden sm:inline">{isFetching ? "…" : t("assistant.refreshData")}</span>
         </Button>
+        {onExport && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={onExport}
+            disabled={messageCount === 0}
+            aria-label="Export conversation"
+            data-testid="export-conversation-btn"
+            className="h-8 gap-1.5 rounded-lg px-2.5 text-xs"
+          >
+            <Download className="size-3.5" aria-hidden="true" />
+            <span className="hidden sm:inline">Export</span>
+          </Button>
+        )}
         <Button
           type="button"
           variant="ghost"

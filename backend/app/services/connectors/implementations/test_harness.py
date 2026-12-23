@@ -23,6 +23,9 @@ from app.services.connectors.base import (
 class TestHarnessConnector(BaseDataConnector):
     """Test harness connector with controlled fault injection and realistic transaction generation."""
 
+    # This is an application connector. test_connection takes runtime credentials.
+    __test__ = False
+
     @property
     def connector_id(self) -> str:
         return "test_harness"

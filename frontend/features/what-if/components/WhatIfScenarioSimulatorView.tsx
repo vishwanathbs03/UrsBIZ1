@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   TrendingDown,
   TrendingUp,
@@ -35,6 +35,7 @@ import {
   ScenarioCaseResult,
   ScenarioCompareResponse,
 } from "@/services";
+import { WeeklyCashTimingPanel } from "./WeeklyCashTimingPanel";
 
 interface PresetTemplate {
   type: ScenarioType;
@@ -105,6 +106,13 @@ export function WhatIfScenarioSimulatorView() {
   const [opexDelta, setOpexDelta] = useState(0.0);
   const [dsoStretch, setDsoStretch] = useState(0);
 
+  // Editable hypothetical baseline overrides (R18)
+  const [grossMarginOverride, setGrossMarginOverride] = useState<string>("");
+  const [monthlyOpexOverride, setMonthlyOpexOverride] = useState<string>("");
+  const [cashBalanceOverride, setCashBalanceOverride] = useState<string>("");
+  const [monthlyRevOverride, setMonthlyRevOverride] = useState<string>("");
+  const [creditRatioPct, setCreditRatioPct] = useState<number>(70);
+
   const [simulating, setSimulating] = useState(false);
   const [result, setResult] = useState<SimulationResult | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -118,21 +126,40 @@ export function WhatIfScenarioSimulatorView() {
   const [selectedForCompare, setSelectedForCompare] = useState<number[]>([]);
   const [comparisonResult, setComparisonResult] = useState<ScenarioCompareResponse | null>(null);
   const [comparing, setComparing] = useState(false);
+  const scopeEpochRef = useRef(0);
 
-  // Load saved scenarios on mount
+  // Load saved scenarios on mount and wipe on business switch
   useEffect(() => {
-    loadSavedScenarios();
+    void loadSavedScenarios();
+    const onSwitch = () => {
+      scopeEpochRef.current += 1;
+      setResult(null);
+      setError(null);
+      setSaveSuccess(false);
+      setSavedScenarios([]);
+      setSelectedForCompare([]);
+      setComparisonResult(null);
+      setSimulating(false);
+      setComparing(false);
+      void loadSavedScenarios();
+    };
+    window.addEventListener("ursbiz:business-changed", onSwitch);
+    return () => window.removeEventListener("ursbiz:business-changed", onSwitch);
   }, []);
 
   const loadSavedScenarios = async () => {
+    const reqEpoch = scopeEpochRef.current;
     try {
       setLoadingSaved(true);
       const res = await whatIfScenarioService.list();
+      if (reqEpoch !== scopeEpochRef.current) return;
       setSavedScenarios(res.items);
     } catch {
       // Ignored for initial load
     } finally {
-      setLoadingSaved(false);
+      if (reqEpoch === scopeEpochRef.current) {
+        setLoadingSaved(false);
+      }
     }
   };
 
@@ -146,59 +173,84 @@ export function WhatIfScenarioSimulatorView() {
     setDsoStretch(preset.defaults.dso_stretch_days ?? 0);
   };
 
+  const buildScenarioParams = () => {
+    const overrides: Record<string, number> = {};
+    if (grossMarginOverride.trim() !== "" && Number.isFinite(Number(grossMarginOverride))) {
+      overrides.gross_margin_pct = Number(grossMarginOverride);
+    }
+    if (monthlyOpexOverride.trim() !== "" && Number.isFinite(Number(monthlyOpexOverride))) {
+      overrides.monthly_opex_inr = Number(monthlyOpexOverride);
+    }
+    if (cashBalanceOverride.trim() !== "" && Number.isFinite(Number(cashBalanceOverride))) {
+      overrides.cash_balance_inr = Number(cashBalanceOverride);
+    }
+    if (monthlyRevOverride.trim() !== "" && Number.isFinite(Number(monthlyRevOverride))) {
+      overrides.monthly_revenue_inr = Number(monthlyRevOverride);
+    }
+    const cleanCredit = Math.max(0, Math.min(100, creditRatioPct)) / 100.0;
+    overrides.credit_sales_ratio = cleanCredit;
+    return {
+      scenario_type: selectedType,
+      sales_volume_delta_pct: volumeDelta,
+      price_delta_pct: priceDelta,
+      cogs_delta_pct: cogsDelta,
+      opex_delta_inr: opexDelta,
+      dso_stretch_days: dsoStretch,
+      credit_sales_ratio: cleanCredit,
+      assumptions_overrides: overrides,
+    };
+  };
+
   const handleSimulate = async () => {
+    const reqEpoch = scopeEpochRef.current;
     try {
       setSimulating(true);
       setError(null);
       setSaveSuccess(false);
       const sim = await whatIfScenarioService.simulate({
         title,
-        parameters: {
-          scenario_type: selectedType,
-          sales_volume_delta_pct: volumeDelta,
-          price_delta_pct: priceDelta,
-          cogs_delta_pct: cogsDelta,
-          opex_delta_inr: opexDelta,
-          dso_stretch_days: dsoStretch,
-        },
+        parameters: buildScenarioParams(),
       });
+      if (reqEpoch !== scopeEpochRef.current) return;
       setResult(sim);
     } catch (err: unknown) {
+      if (reqEpoch !== scopeEpochRef.current) return;
       setError(err instanceof Error ? err.message : "Failed to run simulation");
     } finally {
-      setSimulating(false);
+      if (reqEpoch === scopeEpochRef.current) {
+        setSimulating(false);
+      }
     }
   };
 
   const handleSaveScenario = async () => {
     if (!result) return;
+    const reqEpoch = scopeEpochRef.current;
     try {
       const saved = await whatIfScenarioService.save({
         title,
         scenario_type: selectedType,
-        parameters: {
-          scenario_type: selectedType,
-          sales_volume_delta_pct: volumeDelta,
-          price_delta_pct: priceDelta,
-          cogs_delta_pct: cogsDelta,
-          opex_delta_inr: opexDelta,
-          dso_stretch_days: dsoStretch,
-        },
+        parameters: buildScenarioParams(),
       });
-      setSavedScenarios([saved, ...savedScenarios.filter((s) => s.id !== saved.id)]);
+      if (reqEpoch !== scopeEpochRef.current) return;
+      setSavedScenarios((prev) => [saved, ...prev.filter((s) => s.id !== saved.id)]);
       setSaveSuccess(true);
     } catch (err: unknown) {
+      if (reqEpoch !== scopeEpochRef.current) return;
       setError(err instanceof Error ? err.message : "Failed to save scenario");
     }
   };
 
   const handleDeleteScenario = async (id: number) => {
+    const reqEpoch = scopeEpochRef.current;
     try {
       await whatIfScenarioService.delete(id);
-      setSavedScenarios(savedScenarios.filter((s) => s.id !== id));
-      setSelectedForCompare(selectedForCompare.filter((cId) => cId !== id));
-      if (comparisonResult) setComparisonResult(null);
+      if (reqEpoch !== scopeEpochRef.current) return;
+      setSavedScenarios((prev) => prev.filter((s) => s.id !== id));
+      setSelectedForCompare((prev) => prev.filter((cId) => cId !== id));
+      setComparisonResult(null);
     } catch (err: unknown) {
+      if (reqEpoch !== scopeEpochRef.current) return;
       setError(err instanceof Error ? err.message : "Failed to delete scenario");
     }
   };
@@ -217,14 +269,19 @@ export function WhatIfScenarioSimulatorView() {
 
   const handleCompare = async () => {
     if (selectedForCompare.length < 2) return;
+    const reqEpoch = scopeEpochRef.current;
     try {
       setComparing(true);
       const res = await whatIfScenarioService.compare(selectedForCompare);
+      if (reqEpoch !== scopeEpochRef.current) return;
       setComparisonResult(res);
     } catch (err: unknown) {
+      if (reqEpoch !== scopeEpochRef.current) return;
       setError(err instanceof Error ? err.message : "Comparison failed");
     } finally {
-      setComparing(false);
+      if (reqEpoch === scopeEpochRef.current) {
+        setComparing(false);
+      }
     }
   };
 
@@ -447,6 +504,81 @@ export function WhatIfScenarioSimulatorView() {
           </div>
         </div>
 
+        {/* Editable Hypothetical Baseline Assumptions (R18) */}
+        <div className="pt-4 border-t border-border/60 space-y-3">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-bold text-muted-foreground uppercase tracking-wider">
+              Editable Hypothetical Baseline Assumptions (Planning Inputs — Leave Blank For Model Benchmarks)
+            </span>
+            <Badge variant="outline" className="text-[10px] border-amber-500/40 text-amber-500">
+              Hypothetical Override Inputs
+            </Badge>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+            <div>
+              <label className="text-[11px] text-muted-foreground block mb-1">
+                Monthly Run-Rate Override (₹)
+              </label>
+              <Input
+                type="number"
+                placeholder="Auto from period/profile"
+                value={monthlyRevOverride}
+                onChange={(e) => setMonthlyRevOverride(e.target.value)}
+                className="text-xs h-8"
+              />
+            </div>
+            <div>
+              <label className="text-[11px] text-muted-foreground block mb-1">
+                Gross Margin (%)
+              </label>
+              <Input
+                type="number"
+                placeholder="Industry benchmark"
+                value={grossMarginOverride}
+                onChange={(e) => setGrossMarginOverride(e.target.value)}
+                className="text-xs h-8"
+              />
+            </div>
+            <div>
+              <label className="text-[11px] text-muted-foreground block mb-1">
+                Monthly OpEx (₹)
+              </label>
+              <Input
+                type="number"
+                placeholder="Benchmark estimate"
+                value={monthlyOpexOverride}
+                onChange={(e) => setMonthlyOpexOverride(e.target.value)}
+                className="text-xs h-8"
+              />
+            </div>
+            <div>
+              <label className="text-[11px] text-muted-foreground block mb-1">
+                Opening Cash Balance (₹)
+              </label>
+              <Input
+                type="number"
+                placeholder="1.5x OpEx cushion"
+                value={cashBalanceOverride}
+                onChange={(e) => setCashBalanceOverride(e.target.value)}
+                className="text-xs h-8"
+              />
+            </div>
+            <div>
+              <label className="text-[11px] text-muted-foreground block mb-1">
+                Credit Sales Share (%)
+              </label>
+              <Input
+                type="number"
+                min={0}
+                max={100}
+                value={creditRatioPct}
+                onChange={(e) => setCreditRatioPct(Number(e.target.value) || 0)}
+                className="text-xs h-8"
+              />
+            </div>
+          </div>
+        </div>
+
         {/* Action Button */}
         <div className="flex items-center justify-between pt-4 border-t border-border/60">
           <p className="text-xs text-muted-foreground">
@@ -488,12 +620,24 @@ export function WhatIfScenarioSimulatorView() {
         <div className="space-y-8 animate-in fade-in-50 duration-300">
           {/* Baseline vs Benchmark Transparency Strip */}
           <div className="rounded-xl border border-border/80 bg-muted/40 p-5 space-y-4">
-            <div className="flex items-center justify-between pb-3 border-b border-border/60">
-              <span className="text-xs font-bold text-muted-foreground uppercase tracking-wider flex items-center gap-2">
-                <Database className="h-4 w-4 text-primary" />
-                Baseline Parameters & Assumptions
-              </span>
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-border/60">
+              <div className="space-y-0.5">
+                <span className="text-xs font-bold text-muted-foreground uppercase tracking-wider flex items-center gap-2">
+                  <Database className="h-4 w-4 text-primary" />
+                  Baseline Period &amp; Assumptions
+                </span>
+                <p className="text-[11px] text-muted-foreground">
+                  Period: <strong>{String(result.baseline_metrics.observation_period || "N/A")}</strong> • Coverage:{" "}
+                  <strong>{String(result.baseline_metrics.coverage_classification || "unknown")}</strong> • Freshness:{" "}
+                  <strong>{String(result.baseline_metrics.data_freshness || "unknown")}</strong>
+                </p>
+              </div>
               <div className="flex items-center gap-2">
+                {Boolean(result.baseline_metrics.is_hypothetical_run_rate) && (
+                  <Badge variant="outline" className="text-[10px] border-amber-500/40 text-amber-500">
+                    Hypothetical Run-Rate Simulation
+                  </Badge>
+                )}
                 <Button
                   size="sm"
                   variant="outline"
@@ -506,9 +650,20 @@ export function WhatIfScenarioSimulatorView() {
               </div>
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-4 text-sm">
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-7 gap-4 text-sm">
               <div>
-                <span className="text-xs text-muted-foreground block">Monthly Revenue</span>
+                <span className="text-xs text-muted-foreground block">Observed Sales</span>
+                <strong className="text-foreground">
+                  {result.baseline_metrics.observed_revenue_inr !== null &&
+                  result.baseline_metrics.observed_revenue_inr !== undefined
+                    ? `₹${Number(result.baseline_metrics.observed_revenue_inr).toLocaleString("en-IN")}`
+                    : "None uploaded"}
+                </strong>
+              </div>
+              <div>
+                <span className="text-xs text-muted-foreground block">
+                  {result.baseline_metrics.is_hypothetical_run_rate ? "Monthly Run Rate (Hyp.)" : "Monthly Revenue"}
+                </span>
                 <strong className="text-foreground">
                   ₹{Number(result.baseline_metrics.monthly_revenue_inr || 0).toLocaleString("en-IN")}
                 </strong>
@@ -909,6 +1064,9 @@ export function WhatIfScenarioSimulatorView() {
           )}
         </div>
       )}
+
+      {/* R26: Weekly Cash Receipt Timing Comparison */}
+      <WeeklyCashTimingPanel />
     </div>
   );
 }

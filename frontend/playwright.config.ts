@@ -1,28 +1,48 @@
 /**
- * H7.2 — Playwright config.
+ * H7.2 / R06 — Playwright config.
  *
  *   - One baseURL, derived from E2E_BASE_URL (env var, never hardcoded).
  *   - 4 projects: desktop light, desktop dark, mobile light, mobile dark.
- *     Per docx P2: 1440x900 desktop, 390x844 mobile, light + dark.
- *   - Screenshots on failure (so the rerun can collect evidence) + on
- *     demand (collected by the capture-evidence spec when P6 lands).
- *   - Traces on retry so flaky journeys can be diagnosed without
- *     disabling the gate.
- *   - Workers: 1 in CI (so failures are reproducible); unlimited locally.
- *
- * NOTE: H7.2 only runs against a reachable frontend URL. The default
- * `E2E_BASE_URL` points at `http://localhost:3000`; once P6 deploys to
- * Render, set `E2E_BASE_URL` to the public URL.
+ *   - Automatically falls back to system Chrome/Edge when Playwright's
+ *     bundled Chromium executable is absent on the host (while letting
+ *     CI runners with `npx playwright install chromium` use Chromium).
  */
 
-import { defineConfig, devices } from "@playwright/test";
+import fs from "node:fs";
+import { chromium, defineConfig, devices } from "@playwright/test";
 
 const PORT = process.env.PORT ?? "3000";
 const BASE_URL = process.env.E2E_BASE_URL ?? `http://localhost:${PORT}`;
 
+function resolveBrowserExecutablePath(): string | undefined {
+  if (process.env.PLAYWRIGHT_EXECUTABLE_PATH) {
+    return process.env.PLAYWRIGHT_EXECUTABLE_PATH;
+  }
+  try {
+    const bundled = chromium.executablePath();
+    if (bundled && fs.existsSync(bundled)) {
+      return undefined; // Use Playwright's own bundled Chromium
+    }
+  } catch {
+    // Fall through to system browser candidates
+  }
+  const candidates =
+    process.platform === "win32"
+      ? [
+          "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+          "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
+          "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+          "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
+        ]
+      : ["/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser"];
+  return candidates.find((p) => fs.existsSync(p));
+}
+
+const resolvedExecutablePath = resolveBrowserExecutablePath();
+
 export default defineConfig({
   testDir: "./e2e",
-  fullyParallel: false, // serialized against a shared backend
+  fullyParallel: false,
   workers: process.env.CI ? 1 : 1,
   reporter: process.env.CI ? [["list"], ["github"]] : "list",
 
@@ -34,16 +54,14 @@ export default defineConfig({
     trace: "retain-on-failure",
     screenshot: "only-on-failure",
     video: "off",
-    // Keep the browser launched headless in CI; honour Playwright's env.
     headless: true,
+    launchOptions: {
+      ...(resolvedExecutablePath ? { executablePath: resolvedExecutablePath } : {}),
+      args: ["--no-proxy-server"],
+    },
   },
 
-  /* ------------------- test-results / artefacts ------------------- */
-
-  outputDir: "../../test-results/e2e",
-  // Per the docx Master Operating Rules: test-results is a runtime
-  // artefact, not a product artefact. The repo `.gitignore` already
-  // covers `test-results` at the root.
+  outputDir: "../test-results/e2e",
 
   projects: [
     {

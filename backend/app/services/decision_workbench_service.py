@@ -16,6 +16,7 @@ from app.models.business import Business
 from app.models.decision_workbench import BusinessDecision
 from app.models.user import User
 from app.repositories.business_repository import BusinessRepository
+from app.schemas.data_provenance import ModuleDomain
 from app.schemas.decision_workbench import (
     DecisionCreateRequest,
     DecisionEvidenceItem,
@@ -27,6 +28,12 @@ from app.schemas.decision_workbench import (
     DecisionOut,
     DecisionUpdateRequest,
 )
+from app.schemas.sales import (
+    CustomerInsightsResponse,
+    ProductInsightsResponse,
+    SalesSummaryResponse,
+)
+from app.services.data_integrity.freshness_engine import DataFreshnessEngine
 from app.services.sales_service import SalesService
 from app.services.twin import TwinService
 
@@ -244,66 +251,217 @@ class BusinessDecisionService:
     # Baseline Assembly & Multi-Option Evaluation Generators
     # -----------------------------------------------------------------------
 
-    def _build_baseline_snapshot(self, business: Business, user: User) -> dict[str, Any]:
-        """Extract authoritative empirical facts from Phase 1-5 services."""
-        # 1. Sales summary
-        sales_summary = None
-        has_sales = False
+    def _extract_sales_baseline(
+        self,
+        business: Business,
+    ) -> dict[str, Any]:
+        """Typed adapter translating SalesSummaryResponse, CustomerInsightsResponse, and ProductInsightsResponse."""
+        qualified_missing: list[str] = []
+        source_errors: dict[str, str] = {}
+        freshness_engine = DataFreshnessEngine()
+
+        sales_summary: Optional[SalesSummaryResponse] = None
+        c_insights: Optional[CustomerInsightsResponse] = None
+        p_insights: Optional[ProductInsightsResponse] = None
+
         try:
             sales_summary = self.sales_service.get_summary(business.id)
-            has_sales = sales_summary.total_transactions > 0
-        except Exception as e:
-            logger.debug(f"Sales summary lookup failed for business {business.id}: {e}")
+        except Exception as exc:
+            logger.warning(f"Sales summary lookup failed for business {business.id}: {exc}")
+            source_errors["sales_summary"] = str(exc)
+            qualified_missing.append("sales_summary (source error)")
 
-        # 2. Customer insights
-        top_cust_share = 0.0
-        repeat_rate = 0.0
-        try:
-            if has_sales:
+        has_sales = bool(sales_summary and sales_summary.has_sales_data and sales_summary.total_transactions > 0)
+
+        if has_sales:
+            try:
                 c_insights = self.sales_service.get_customer_insights(business.id)
-                top_cust_share = c_insights.top_customer_revenue_share or 0.0
-                repeat_rate = c_insights.repeat_customer_rate or 0.0
-        except Exception:
-            pass
+            except Exception as exc:
+                logger.warning(f"Customer insights lookup failed for business {business.id}: {exc}")
+                source_errors["customer_insights"] = str(exc)
+                qualified_missing.append("customer_insights (source error)")
 
-        # 3. Product insights
-        top_product = "N/A"
-        try:
-            if has_sales:
+            try:
                 p_insights = self.sales_service.get_product_insights(business.id)
-                if p_insights.top_products:
-                    top_product = p_insights.top_products[0].product_name
-        except Exception:
-            pass
+            except Exception as exc:
+                logger.warning(f"Product insights lookup failed for business {business.id}: {exc}")
+                source_errors["product_insights"] = str(exc)
+                qualified_missing.append("product_insights (source error)")
+        else:
+            if "sales_summary" not in source_errors:
+                qualified_missing.extend(
+                    [
+                        "observed_revenue_inr (no uploaded sales)",
+                        "average_order_value_inr (no uploaded sales)",
+                        "repeat_customer_rate_pct (no uploaded sales)",
+                        "top_customer_concentration_pct (no uploaded sales)",
+                    ]
+                )
 
-        # 4. Digital Twin / Health Score
-        health_score = 65
-        try:
-            twin = TwinService(self.biz_repo).compute(user.id)
-            if hasattr(twin, "overall_score"):
-                health_score = twin.overall_score
-            elif isinstance(twin, dict):
-                health_score = twin.get("overall_score", 65)
-        except Exception:
-            pass
+        period_start = sales_summary.first_transaction_date if (sales_summary and has_sales) else None
+        period_end = sales_summary.latest_transaction_date if (sales_summary and has_sales) else None
+        date_range_days = int(sales_summary.date_range_days or 0) if (sales_summary and has_sales) else 0
+        coverage_days = (date_range_days + 1) if has_sales else 0
+        is_full_year = bool(has_sales and date_range_days >= 330)
 
-        revenue = float(sales_summary.total_revenue) if (sales_summary and has_sales) else float(business.annual_revenue or 0.0)
-        aov = float(sales_summary.average_order_value) if (sales_summary and has_sales) else (revenue / 100.0 if revenue > 0 else 0.0)
-        orders = sales_summary.total_transactions if (sales_summary and has_sales) else 0
-        period = sales_summary.date_range if (sales_summary and has_sales) else "Registered Profile"
+        if period_start and period_end:
+            period_label = f"{period_start} to {period_end} ({coverage_days}d coverage)"
+        elif has_sales:
+            period_label = "Uploaded Sales Period (Dates Unspecified)"
+        elif "sales_summary" in source_errors:
+            period_label = "Unavailable (Sales Source Error)"
+        else:
+            period_label = "Registered Profile Only (No Sales Uploaded)"
+
+        observed_revenue_inr: Optional[float] = (
+            round(float(sales_summary.total_revenue), 2)
+            if (sales_summary and has_sales)
+            else None
+        )
+        declared_annual_revenue_inr: Optional[float] = (
+            round(float(business.annual_revenue), 2)
+            if (business.annual_revenue is not None and float(business.annual_revenue) > 0)
+            else None
+        )
+        annual_revenue_inr: Optional[float] = (
+            declared_annual_revenue_inr
+            if declared_annual_revenue_inr is not None
+            else (observed_revenue_inr if is_full_year else None)
+        )
+
+        # Average order value from distinct-invoice CustomerInsightsResponse
+        average_order_value_inr: Optional[float] = None
+        if c_insights is not None:
+            aov_val = (
+                c_insights.invoice_aov
+                if c_insights.invoice_aov is not None
+                else c_insights.average_order_value
+            )
+            if aov_val is not None and c_insights.total_line_items != 0:
+                average_order_value_inr = round(float(aov_val), 2)
+        elif has_sales and sales_summary and "customer_insights" not in source_errors:
+            qualified_missing.append("average_order_value_inr (no invoice average)")
+
+        # Repeat customer rate is ALREADY 0..100% on CustomerInsightsResponse (nullable when denominator is 0)
+        repeat_customer_rate_pct: Optional[float] = (
+            round(float(c_insights.repeat_rate_pct), 1)
+            if (c_insights is not None and c_insights.repeat_rate_pct is not None)
+            else None
+        )
+        repeat_rate_unavailable_reason: Optional[str] = (
+            c_insights.repeat_rate_unavailable_reason
+            if (c_insights is not None and repeat_customer_rate_pct is None)
+            else ("no_sales_data" if (not has_sales and "customer_insights" not in source_errors) else None)
+        )
+        eligible_buyers: int = int(c_insights.eligible_buyers) if c_insights is not None else 0
+        if has_sales and c_insights is not None and repeat_customer_rate_pct is None:
+            reason_lbl = (repeat_rate_unavailable_reason or "no_eligible_identified_buyers").replace("_", " ")
+            qualified_missing.append(f"repeat_customer_rate_pct ({reason_lbl})")
+
+        # Top buyer concentration computed strictly for the SAME observed sales period
+        top_customer_concentration_pct: Optional[float] = None
+        top_customer_name: Optional[str] = None
+        if (
+            c_insights is not None
+            and c_insights.top_customers_by_revenue
+            and observed_revenue_inr is not None
+            and observed_revenue_inr > 0
+        ):
+            top1 = c_insights.top_customers_by_revenue[0]
+            top_customer_name = top1.customer_name
+            top_customer_concentration_pct = round(
+                (float(top1.total_revenue) / observed_revenue_inr) * 100.0, 1
+            )
+        elif has_sales and "customer_insights" not in source_errors:
+            qualified_missing.append("top_customer_concentration_pct (no identified buyers)")
+
+        # Top product from ProductInsightsResponse.top_products_by_revenue
+        top_product_name: Optional[str] = None
+        if p_insights is not None and p_insights.top_products_by_revenue:
+            top_product_name = p_insights.top_products_by_revenue[0].product_name
+
+        # Total orders prefers distinct_invoices when invoice identity is present
+        if c_insights is not None and (c_insights.distinct_invoices or 0) > 0 and (c_insights.uninvoiced_line_count or 0) == 0:
+            total_orders = int(c_insights.distinct_invoices)
+        elif sales_summary and has_sales:
+            total_orders = int(sales_summary.total_transactions)
+        else:
+            total_orders = 0
+
+        if has_sales and period_end:
+            fresh_status, freshness_age_days, freshness_msg = freshness_engine.evaluate_freshness(
+                ModuleDomain.SALES, period_end
+            )
+            data_freshness = fresh_status.value
+        elif "sales_summary" in source_errors:
+            data_freshness = "UNAVAILABLE_SOURCE_ERROR"
+            freshness_age_days = None
+            freshness_msg = "Sales intelligence source returned an error."
+        elif declared_annual_revenue_inr is not None:
+            data_freshness = "PROFILE_ONLY"
+            freshness_age_days = None
+            freshness_msg = "No sales uploads; relies on declared business profile."
+        else:
+            data_freshness = "NO_SALES_DATA"
+            freshness_age_days = None
+            freshness_msg = "No sales records or declared revenue available."
 
         return {
             "has_sales_data": has_sales,
-            "annual_revenue_inr": revenue,
-            "average_order_value_inr": round(aov, 2),
-            "total_orders": orders,
-            "observation_period": period,
-            "repeat_customer_rate_pct": round(repeat_rate * 100.0, 1),
-            "top_customer_concentration_pct": round(top_cust_share * 100.0, 1),
-            "top_product_name": top_product,
-            "overall_health_score": health_score,
-            "data_freshness": "FRESH" if has_sales else "PROFILE_ONLY",
+            "observed_revenue_inr": observed_revenue_inr,
+            "declared_annual_revenue_inr": declared_annual_revenue_inr,
+            "annual_revenue_inr": annual_revenue_inr,
+            "average_order_value_inr": average_order_value_inr,
+            "total_orders": total_orders,
+            "period_start": period_start,
+            "period_end": period_end,
+            "date_range_days": date_range_days,
+            "data_coverage_days": coverage_days,
+            "coverage_classification": (
+                "full_year" if is_full_year else ("partial_period" if has_sales else "no_sales")
+            ),
+            "observation_period": period_label,
+            "repeat_customer_rate_pct": repeat_customer_rate_pct,
+            "repeat_rate_unavailable_reason": repeat_rate_unavailable_reason,
+            "eligible_buyers": eligible_buyers,
+            "top_customer_concentration_pct": top_customer_concentration_pct,
+            "top_customer_name": top_customer_name,
+            "top_product_name": top_product_name,
+            "data_freshness": data_freshness,
+            "freshness_age_days": freshness_age_days,
+            "freshness_note": freshness_msg,
+            "source_errors": source_errors,
+            "qualified_missing_fields": qualified_missing,
         }
+
+    def _build_baseline_snapshot(self, business: Business, user: User) -> dict[str, Any]:
+        """Extract authoritative empirical facts from Phase 1-5 services without fabrication."""
+        baseline = self._extract_sales_baseline(business)
+        qualified_missing = list(baseline.get("qualified_missing_fields", []))
+        source_errors = dict(baseline.get("source_errors", {}))
+
+        # Digital Twin / Health Score — never substitute silent hardcoded score if TwinService errors
+        health_score: Optional[int] = None
+        try:
+            twin = TwinService(self.biz_repo).compute(user.id)
+            if hasattr(twin, "overall_score"):
+                health_score = int(twin.overall_score)
+            elif isinstance(twin, dict) and "overall_score" in twin:
+                health_score = int(twin["overall_score"])
+        except Exception as exc:
+            logger.warning(f"TwinService health score lookup failed for business {business.id}: {exc}")
+            source_errors["digital_twin"] = str(exc)
+            qualified_missing.append("overall_health_score (digital twin source error)")
+
+        baseline["overall_health_score"] = health_score
+        baseline["source_errors"] = source_errors
+        baseline["qualified_missing_fields"] = qualified_missing
+        baseline["data_source_status"] = (
+            "degraded"
+            if source_errors
+            else ("partial" if not baseline["has_sales_data"] else "complete")
+        )
+        return baseline
 
     def _generate_options_for_type(
         self,
@@ -313,38 +471,61 @@ class BusinessDecisionService:
         custom_params: dict[str, Any],
     ) -> tuple[list[DecisionOptionEvaluation], str]:
         """Generate structured decision options tailored to the specific category."""
-        has_sales = baseline.get("has_sales_data", False)
-        rev = baseline.get("annual_revenue_inr", 0.0)
-        aov = baseline.get("average_order_value_inr", 0.0)
+        has_sales = bool(baseline.get("has_sales_data", False))
+        observed_rev = baseline.get("observed_revenue_inr")
+        declared_rev = baseline.get("declared_annual_revenue_inr")
+        rev = float(observed_rev if observed_rev is not None else (declared_rev if declared_rev is not None else 0.0))
+        raw_aov = baseline.get("average_order_value_inr")
+        aov = float(raw_aov) if raw_aov is not None else 0.0
         period = baseline.get("observation_period", "N/A")
-        repeat_pct = baseline.get("repeat_customer_rate_pct", 0.0)
-        top_product = baseline.get("top_product_name", "Primary Line")
+        raw_repeat = baseline.get("repeat_customer_rate_pct")
+        repeat_unavailable_reason = baseline.get("repeat_rate_unavailable_reason")
+        repeat_ev_value: float | str = (
+            float(raw_repeat)
+            if raw_repeat is not None
+            else f"Unavailable ({(repeat_unavailable_reason or 'no_eligible_identified_buyers').replace('_', ' ')})"
+        )
+        repeat_ev_unit = "%" if raw_repeat is not None else "N/A"
+        top_product = baseline.get("top_product_name") or "Primary Line"
+        qualified_missing = list(baseline.get("qualified_missing_fields") or [])
+        source_errors = dict(baseline.get("source_errors") or {})
 
         options: list[DecisionOptionEvaluation] = []
         recommended_id = ""
 
         # Common Evidence Items
         ev_revenue = DecisionEvidenceItem(
-            source="SalesIntelligenceService" if has_sales else "BusinessProfile",
-            metric="Baseline Revenue",
-            value=rev,
-            unit="INR",
+            source="SalesIntelligenceService" if has_sales else ("BusinessProfile" if declared_rev else "Unavailable"),
+            metric=(
+                "Observed Period Revenue"
+                if observed_rev is not None
+                else ("Declared Annual Revenue" if declared_rev is not None else "Baseline Revenue")
+            ),
+            value=rev if (observed_rev is not None or declared_rev is not None) else "Unavailable (no sales or declared revenue)",
+            unit="INR" if (observed_rev is not None or declared_rev is not None) else "N/A",
             observation_period=period,
             data_classification="Observed Fact" if has_sales else "User-Entered",
         )
         ev_aov = DecisionEvidenceItem(
-            source="SalesIntelligenceService" if has_sales else "BusinessProfile",
+            source="SalesIntelligenceService" if raw_aov is not None else "Unavailable",
             metric="Average Order Value",
-            value=aov,
-            unit="INR",
+            value=aov if raw_aov is not None else "Unavailable (missing source or no invoices)",
+            unit="INR" if raw_aov is not None else "N/A",
             observation_period=period,
             data_classification="Calculated Metric",
         )
 
-        missing_sales_warning = (
-            ["No uploaded transaction data found; analysis relies on annual profile estimates."]
-            if not has_sales else []
-        )
+        missing_sales_warning: list[str] = []
+        if not has_sales:
+            missing_sales_warning.append(
+                "No uploaded transaction data found; sales impact cannot be computed from empirical ledger history."
+            )
+        if source_errors:
+            missing_sales_warning.append(
+                f"Degraded source(s): {', '.join(source_errors.keys())}; affected metrics shown as unavailable."
+            )
+        if not missing_sales_warning and qualified_missing:
+            missing_sales_warning.extend(qualified_missing)
 
         # -------------------------------------------------------------------
         # 1. Offer Discount
@@ -420,8 +601,8 @@ class BusinessDecisionService:
                     DecisionEvidenceItem(
                         source="SalesIntelligenceService",
                         metric="Repeat Customer Rate",
-                        value=repeat_pct,
-                        unit="%",
+                        value=repeat_ev_value,
+                        unit=repeat_ev_unit,
                         observation_period=period,
                         data_classification="Calculated Metric",
                     ),
@@ -618,16 +799,20 @@ class BusinessDecisionService:
                     DecisionEvidenceItem(
                         source="SalesIntelligenceService",
                         metric="Top Customer Concentration",
-                        value=baseline.get("top_customer_concentration_pct", 0.0),
-                        unit="%",
+                        value=(
+                            baseline.get("top_customer_concentration_pct")
+                            if baseline.get("top_customer_concentration_pct") is not None
+                            else "Unavailable (no buyer concentration data)"
+                        ),
+                        unit="%" if baseline.get("top_customer_concentration_pct") is not None else "N/A",
                         observation_period=period,
                         data_classification="Calculated Metric",
                     ),
                     DecisionEvidenceItem(
                         source="SalesIntelligenceService",
                         metric="Repeat Customer Rate",
-                        value=repeat_pct,
-                        unit="%",
+                        value=repeat_ev_value,
+                        unit=repeat_ev_unit,
                         observation_period=period,
                         data_classification="Calculated Metric",
                     ),
@@ -735,8 +920,8 @@ class BusinessDecisionService:
                     DecisionEvidenceItem(
                         source="SalesIntelligenceService",
                         metric="Repeat Customer Rate",
-                        value=repeat_pct,
-                        unit="%",
+                        value=repeat_ev_value,
+                        unit=repeat_ev_unit,
                         observation_period=period,
                         data_classification="Calculated Metric",
                     ),
@@ -1061,25 +1246,32 @@ class BusinessDecisionService:
         recommended_opt_id: str,
     ) -> str:
         """Formulate a grounded, objective executive synthesis of the evaluated trade-offs."""
-        has_sales = baseline.get("has_sales_data", False)
-        rev = baseline.get("annual_revenue_inr", 0.0)
+        has_sales = bool(baseline.get("has_sales_data", False))
+        observed_rev = baseline.get("observed_revenue_inr")
+        declared_rev = baseline.get("declared_annual_revenue_inr")
+        rev = float(observed_rev if observed_rev is not None else (declared_rev if declared_rev is not None else 0.0))
         rec_opt = next((o for o in options if o.option_id == recommended_opt_id), None)
         rec_title = rec_opt.title if rec_opt else "the recommended option"
 
         rev_str = f"₹{rev:,.0f}" if rev > 0 else "unreported"
+        source_errors = baseline.get("source_errors") or {}
+        if source_errors:
+            source_note = f" Note: degraded data source(s) detected ({', '.join(source_errors.keys())}); affected baseline metrics are marked unavailable."
+        else:
+            source_note = ""
 
         if not has_sales:
             return (
                 f"Evaluation for '{objective}': Baseline revenue is {rev_str} (based on registered profile). "
                 "Because transaction-level sales records have not been uploaded, financial impact figures are "
-                "illustrative scenario estimates and cannot be verified against empirical order elasticity. "
+                "illustrative scenario estimates and cannot be verified against empirical order elasticity.{source_note} "
                 f"We recommend '{rec_title}' because it minimizes downside risk and provides a structured checkpoint "
                 "to evaluate real customer response before committing significant working capital."
-            )
+            ).replace("{source_note}", source_note)
 
         return (
-            f"Evaluation for '{objective}': Analyzed against baseline revenue of {rev_str} across "
-            f"{baseline.get('total_orders', 0)} confirmed orders ({baseline.get('observation_period', '')}). "
+            f"Evaluation for '{objective}': Analyzed against observed revenue of {rev_str} across "
+            f"{baseline.get('total_orders', 0)} confirmed orders ({baseline.get('observation_period', '')}).{source_note} "
             f"Comparing the 3 strategic options reveals that '{rec_title}' delivers the highest risk-adjusted return: "
             f"it captures projected volume and margin expansion while avoiding unconstrained margin erosion. "
             "Note that all projected figures are deterministic scenario estimates, not guaranteed outcomes. "

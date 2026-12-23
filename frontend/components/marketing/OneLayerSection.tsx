@@ -78,9 +78,6 @@ export function OneLayerSection() {
                   </p>
                 </div>
 
-                <div className="mt-6 pt-4 border-t border-border/40 text-[11px] font-bold uppercase tracking-wider text-primary">
-                  URSBiz Core Engine
-                </div>
               </div>
             );
           })}

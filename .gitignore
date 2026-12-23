@@ -158,5 +158,11 @@ current-working-tree.txt
 scripts/debug/
 backend/storage/
 storage/
+# Keep private deployment files local, track only the blank production template.
+!deployment/env/
+deployment/env/*
+!deployment/env/.env.production.example
 
-
+# Offline correction pilot test shipped with the application.
+!/scripts/demo/correction_pilot/model.test.cjs
+/frontend/%SystemDrive%/

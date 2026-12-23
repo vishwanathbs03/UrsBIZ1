@@ -27,6 +27,22 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
+    bind = op.get_bind()
+    is_pg = bind.dialect.name == "postgresql"
+    grace_expr = (
+        "(status != 'RETIRING') OR ("
+        "retirement_started_at IS NOT NULL "
+        "AND retires_at IS NOT NULL "
+        "AND retires_at > retirement_started_at "
+        "AND retires_at <= retirement_started_at + INTERVAL '24 hours'"
+        ")"
+        if is_pg
+        else "(status != 'RETIRING') OR ("
+        "retirement_started_at IS NOT NULL "
+        "AND retires_at IS NOT NULL "
+        "AND retires_at > retirement_started_at)"
+    )
+
     # 1. Create audit_signing_public_keys table
     op.create_table(
         "audit_signing_public_keys",
@@ -49,12 +65,7 @@ def upgrade() -> None:
             name="chk_pubkey_status",
         ),
         sa.CheckConstraint(
-            "(status != 'RETIRING') OR ("
-            "retirement_started_at IS NOT NULL "
-            "AND retires_at IS NOT NULL "
-            "AND retires_at > retirement_started_at "
-            "AND retires_at <= retirement_started_at + INTERVAL '24 hours'"
-            ")",
+            grace_expr,
             name="chk_pubkey_retirement_grace",
         ),
         sa.CheckConstraint(
@@ -97,7 +108,7 @@ def upgrade() -> None:
     # 3. Create vendor_allocation_reversals table for AP
     op.create_table(
         "vendor_allocation_reversals",
-        sa.Column("id", sa.BigInteger(), primary_key=True, autoincrement=True),
+        sa.Column("id", sa.BigInteger().with_variant(sa.Integer(), "sqlite"), primary_key=True, autoincrement=True),
         sa.Column(
             "business_id",
             sa.Integer(),
@@ -163,24 +174,38 @@ def upgrade() -> None:
     # 4. Revoke and Zeroize legacy HMAC keys in audit_signing_secrets
     # Overwrites secret_bytes with 32 zero bytes to completely erase plaintext key material
     # while preserving historical key IDs, audit timestamps, and revocation metadata.
-    op.execute(
-        "UPDATE audit_signing_secrets "
-        "SET status = 'REVOKED', "
-        "    secret_bytes = decode(repeat('00', 32), 'hex'), "
-        "    revoked_at = COALESCE(revoked_at, NOW()), "
-        "    revocation_reason = 'DEPRECATED_HMAC_TRANSITION_TO_ED25519_SECRET_ZEROIZED' "
-        "WHERE status != 'REVOKED' OR secret_bytes != decode(repeat('00', 32), 'hex');"
-    )
+    if bind.dialect.name == "postgresql":
+        op.execute(
+            "UPDATE audit_signing_secrets "
+            "SET status = 'REVOKED', "
+            "    secret_bytes = decode(repeat('00', 32), 'hex'), "
+            "    revoked_at = COALESCE(revoked_at, NOW()), "
+            "    revocation_reason = 'DEPRECATED_HMAC_TRANSITION_TO_ED25519_SECRET_ZEROIZED' "
+            "WHERE status != 'REVOKED' OR secret_bytes != decode(repeat('00', 32), 'hex');"
+        )
+    else:
+        bind.execute(
+            sa.text(
+                "UPDATE audit_signing_secrets "
+                "SET status = 'REVOKED', "
+                "    secret_bytes = :zero_bytes, "
+                "    revoked_at = COALESCE(revoked_at, CURRENT_TIMESTAMP), "
+                "    revocation_reason = 'DEPRECATED_HMAC_TRANSITION_TO_ED25519_SECRET_ZEROIZED' "
+                "WHERE status != 'REVOKED' OR secret_bytes != :zero_bytes"
+            ),
+            {"zero_bytes": b"\x00" * 32},
+        )
 
 
 def downgrade() -> None:
     # 1. Immutability & Cryptographic/Financial Evidence Preservation Guards:
     # Perform all checks BEFORE any destructive DDL (dropping tables or columns).
     bind = op.get_bind()
+    schema_prefix = "public." if bind.dialect.name == "postgresql" else ""
 
     # Guard A: Protect Accounts Payable vendor allocation reversal audit evidence
     has_vendor_reversals = bind.execute(
-        sa.text("SELECT EXISTS (SELECT 1 FROM public.vendor_allocation_reversals)")
+        sa.text(f"SELECT EXISTS (SELECT 1 FROM {schema_prefix}vendor_allocation_reversals)")
     ).scalar()
     if has_vendor_reversals:
         raise RuntimeError(
@@ -192,7 +217,7 @@ def downgrade() -> None:
 
     # Guard B: Protect Ed25519 public signing keys required for independent signature verification
     has_signing_keys = bind.execute(
-        sa.text("SELECT EXISTS (SELECT 1 FROM public.audit_signing_public_keys)")
+        sa.text(f"SELECT EXISTS (SELECT 1 FROM {schema_prefix}audit_signing_public_keys)")
     ).scalar()
     if has_signing_keys:
         raise RuntimeError(
@@ -205,8 +230,8 @@ def downgrade() -> None:
     # Guard C: Protect Accounts Receivable reversal financial and cryptographic metadata
     has_ar_evidence = bind.execute(
         sa.text(
-            "SELECT EXISTS ("
-            "    SELECT 1 FROM public.ar_allocation_reversals "
+            f"SELECT EXISTS ("
+            f"    SELECT 1 FROM {schema_prefix}ar_allocation_reversals "
             "    WHERE signature_hex IS NOT NULL "
             "       OR signing_key_id IS NOT NULL "
             "       OR signature_algorithm IS NOT NULL "

@@ -853,7 +853,7 @@ def test_csv_feed_connector_validation_and_mapping():
     """Verify CSV Feed connector validation and record mapping."""
     feed = ConnectorRegistry.get("csv_feed")
     assert feed.auth_method == "BEARER_TOKEN"
-    assert feed.operational_status == OperationalStatus.OPERATIONAL
+    assert feed.operational_status == OperationalStatus.BETA
 
     # Invalid scheme
     ok, err = feed.validate_configuration({"feed_url": "ftp://bad-url.com"}, {})

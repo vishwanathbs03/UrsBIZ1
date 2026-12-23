@@ -220,7 +220,9 @@ class RecommendationRuleRegistry:
                 "business_context": f"Calculated across all {sales.total_transactions} combined transactions ({cust.total_customers} customer accounts).",
                 "evidence": [
                     f"Baseline Average Order Value: ₹{aov:,.2f}.",
-                    f"Repeat customer count: {cust.repeat_customers} accounts ({cust.repeat_rate_pct}% repeat rate).",
+                    f"Repeat customer count: {cust.repeat_customers} accounts ("
+                    + (f"{cust.repeat_rate_pct}% repeat rate" if cust.repeat_rate_pct is not None else "repeat rate unavailable")
+                    + ").",
                     f"Total recorded orders: {sales.total_transactions}.",
                 ],
                 "reasoning": "Tiered quantity discounts lower per-order fulfillment, packaging, and dispatch overhead while boosting gross revenue.",
@@ -365,7 +367,11 @@ class RecommendationRuleRegistry:
                 "evidence": [
                     f"{inact_count} repeat customer(s) inactive for >60 days.",
                     f"Combined historical purchase value from these accounts: ₹{hist_val:,.2f} (historical context only).",
-                    f"Repeat customer share: {cust.repeat_rate_pct}%.",
+                    (
+                        f"Repeat customer share: {cust.repeat_rate_pct}%."
+                        if cust.repeat_rate_pct is not None
+                        else "Repeat customer share: Unavailable (no eligible identified buyers)."
+                    ),
                 ],
                 "reasoning": "Re-engaging proven customers who already know your business is more efficient than cold customer acquisition.",
                 "recommended_actions": [

@@ -559,3 +559,164 @@ def _lens_score(scores_block: dict, lens_key: str) -> int:
 
 def _clamp(n: int, lo: int = 0, hi: int = 100) -> int:
     return max(lo, min(hi, int(n)))
+
+
+def evaluate_score_comparison(
+    snapshots: list[dict[str, Any]],
+    *,
+    reference_date: str | None = None,
+    max_stale_days: int = 30,
+) -> dict[str, Any]:
+    """Compare dated score snapshots strictly when business, version, and coverage match (R19).
+
+    Returns ``comparable=False`` with an explicit reason when fewer than two
+    dated observations exist, snapshots belong to different businesses, score
+    versions or coverage keys mismatch, or the latest snapshot is stale.
+    Real zero scores are preserved explicitly (never treated as missing).
+    """
+    from datetime import datetime, timezone
+
+    if not snapshots:
+        return {
+            "comparable": False,
+            "reason": "No dated score snapshots available.",
+            "current_score": None,
+            "prior_score": None,
+            "delta_points": None,
+            "direction": "none",
+            "current_date": None,
+            "prior_date": None,
+            "score_version": "intel-v1",
+            "is_stale": False,
+        }
+
+    def _parse_dt(raw: str | None) -> datetime | None:
+        if not raw:
+            return None
+        try:
+            dt = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+            return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+        except Exception:
+            try:
+                return datetime.strptime(str(raw)[:10], "%Y-%m-%d").replace(tzinfo=timezone.utc)
+            except Exception:
+                return None
+
+    dated = []
+    for snap in snapshots:
+        dt = _parse_dt(snap.get("snapshot_date"))
+        score_val = snap.get("score")
+        if dt is None or score_val is None:
+            continue
+        dated.append((dt, snap))
+
+    dated.sort(key=lambda item: item[0])
+    if len(dated) == 0:
+        return {
+            "comparable": False,
+            "reason": "Snapshots are missing valid dates or numeric scores.",
+            "current_score": None,
+            "prior_score": None,
+            "delta_points": None,
+            "direction": "none",
+            "current_date": None,
+            "prior_date": None,
+            "score_version": "intel-v1",
+            "is_stale": False,
+        }
+
+    curr_dt, curr = dated[-1]
+    curr_score = int(curr["score"])
+    curr_ver = str(curr.get("score_version") or "intel-v1")
+    curr_cov = str(curr.get("coverage_key") or "core-5")
+    curr_biz = curr.get("business_id")
+    ref_dt = _parse_dt(reference_date) or datetime.now(timezone.utc)
+    is_stale = (ref_dt - curr_dt).days > max_stale_days
+
+    if len(dated) < 2:
+        return {
+            "comparable": False,
+            "reason": "At least two comparable dated snapshots are required to show a trend.",
+            "current_score": curr_score,
+            "prior_score": None,
+            "delta_points": None,
+            "direction": "none",
+            "current_date": curr_dt.strftime("%Y-%m-%d"),
+            "prior_date": None,
+            "score_version": curr_ver,
+            "is_stale": is_stale,
+        }
+
+    prior_dt, prior = dated[-2]
+    prior_score = int(prior["score"])
+    prior_ver = str(prior.get("score_version") or "intel-v1")
+    prior_cov = str(prior.get("coverage_key") or "core-5")
+    prior_biz = prior.get("business_id")
+
+    if curr_biz is not None and prior_biz is not None and curr_biz != prior_biz:
+        return {
+            "comparable": False,
+            "reason": "Snapshots belong to different businesses and cannot be compared.",
+            "current_score": curr_score,
+            "prior_score": None,
+            "delta_points": None,
+            "direction": "none",
+            "current_date": curr_dt.strftime("%Y-%m-%d"),
+            "prior_date": prior_dt.strftime("%Y-%m-%d"),
+            "score_version": curr_ver,
+            "is_stale": is_stale,
+        }
+    if curr_ver != prior_ver:
+        return {
+            "comparable": False,
+            "reason": f"Incompatible score versions ({prior_ver} vs {curr_ver}); trend suppressed.",
+            "current_score": curr_score,
+            "prior_score": None,
+            "delta_points": None,
+            "direction": "none",
+            "current_date": curr_dt.strftime("%Y-%m-%d"),
+            "prior_date": prior_dt.strftime("%Y-%m-%d"),
+            "score_version": curr_ver,
+            "is_stale": is_stale,
+        }
+    if curr_cov != prior_cov:
+        return {
+            "comparable": False,
+            "reason": f"Incompatible data coverage ({prior_cov} vs {curr_cov}); trend suppressed.",
+            "current_score": curr_score,
+            "prior_score": None,
+            "delta_points": None,
+            "direction": "none",
+            "current_date": curr_dt.strftime("%Y-%m-%d"),
+            "prior_date": prior_dt.strftime("%Y-%m-%d"),
+            "score_version": curr_ver,
+            "is_stale": is_stale,
+        }
+    if is_stale:
+        return {
+            "comparable": False,
+            "reason": f"Latest snapshot ({curr_dt.strftime('%Y-%m-%d')}) is older than {max_stale_days} days; marked stale.",
+            "current_score": curr_score,
+            "prior_score": prior_score,
+            "delta_points": None,
+            "direction": "none",
+            "current_date": curr_dt.strftime("%Y-%m-%d"),
+            "prior_date": prior_dt.strftime("%Y-%m-%d"),
+            "score_version": curr_ver,
+            "is_stale": True,
+        }
+
+    delta = curr_score - prior_score
+    direction = "up" if delta > 0 else ("down" if delta < 0 else "flat")
+    return {
+        "comparable": True,
+        "reason": f"Compared {prior_dt.strftime('%Y-%m-%d')} ({prior_score}) to {curr_dt.strftime('%Y-%m-%d')} ({curr_score}).",
+        "current_score": curr_score,
+        "prior_score": prior_score,
+        "delta_points": delta,
+        "direction": direction,
+        "current_date": curr_dt.strftime("%Y-%m-%d"),
+        "prior_date": prior_dt.strftime("%Y-%m-%d"),
+        "score_version": curr_ver,
+        "is_stale": False,
+    }

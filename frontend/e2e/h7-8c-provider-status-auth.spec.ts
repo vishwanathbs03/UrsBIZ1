@@ -30,7 +30,7 @@ import {
   requireDemoCreds,
 } from "./fixtures/demo-fixture";
 
-test.describe("H7.8C — authenticated provider-status browser verification", () => {
+test.describe("H7.8C — authenticated provider-status browser verification @live-ai", () => {
   test.use({ baseURL: E2E_BASE_URL });
 
   async function login(page: import("@playwright/test").Page): Promise<void> {

@@ -1,14 +1,15 @@
 # UrsBiz — MSME Digital Twin & Grounded AI Intelligence Platform
 
-[![Build & Tests](https://img.shields.io/badge/tests-44%2F44%20smoke%20passed-success)](https://github.com/vishwanathbs03/UrsAi-2)
-[![Next.js](https://img.shields.io/badge/Frontend-Next.js%2015%20%7C%20React%2019-black)](https://nextjs.org/)
-[![FastAPI](https://img.shields.io/badge/Backend-FastAPI%20%7C%20Python%203.11-009688)](https://fastapi.tiangolo.com/)
-[![Database](https://img.shields.io/badge/Database-PostgreSQL%2018%20%7C%20SQLAlchemy%202-336791)](https://www.postgresql.org/)
-[![Live Deployment](https://img.shields.io/badge/Deployment-Render%20Cloud-46E3B7)](https://ursbiz-frontend.onrender.com)
+> **20 December 2026 · Stability update · Synthetic review only · R42 HOLD**
+> Start with [the changes and open gates](docs/pilot/STABILITY.md), [local setup](docs/pilot/LOCAL_REVIEW.md) and [the Trust Centre walkthrough](docs/pilot/TRUST_UPDATE.md). Earlier deployment examples are historical. Do not use this build with customer records or connect it to production.
 
-> **Live Production Application:** [https://ursbiz-frontend.onrender.com](https://ursbiz-frontend.onrender.com)
-> **Live Backend API & Swagger UI:** [https://ursbiz-backend.onrender.com/docs](https://ursbiz-backend.onrender.com/docs)
-> **Demo Business Account:** `acme.textiles@example.com` / `AcmeDemoPass1!` (Acme Textiles Pvt Ltd — ₹1.8 Cr revenue, 48 employees, Tirupur, TN)
+[![Next.js](https://img.shields.io/badge/Frontend-Next.js%2015%20%7C%20React%2019-black)](https://nextjs.org/)
+[![FastAPI](https://img.shields.io/badge/Backend-FastAPI%20%7C%20Python%203.12-009688)](https://fastapi.tiangolo.com/)
+[![Database](https://img.shields.io/badge/Database-PostgreSQL%2016%2F18%20%7C%20SQLAlchemy%202-336791)](https://www.postgresql.org/)
+[![Deployment Status](https://img.shields.io/badge/Deployment-Local%20%2F%20Staging%20Hardening-amber)](https://github.com/vishwanathbs03/UrsAi-2)
+
+> **Reference Environment Note:** Public hosted URLs listed in historical hackathon docs are reference links only and are not verified live deployments for this isolated hardening branch (`dev/r02-isolated`).
+> **Synthetic Demo Seed (Non-Customer):** `acme.textiles@example.com` (fictional seeded account — never real customer data; do not use default credentials outside disposable local demos).
 > **Architecture Diagram:** [`docs/architecture-hackathon.svg`](docs/architecture-hackathon.svg)
 
 ---
@@ -37,7 +38,7 @@
 
 Rather than functioning as a superficial conversational chatbot, UrsBiz constructs a comprehensive **Digital Twin** of the enterprise from 8 core operational dimensions (Financial Health, Operations, Market Position, Technology, Compliance, Talent, Innovation, and Risk).
 
-Every diagnostic score, milestone projection, and government subsidy recommendation is computed by **deterministic business engines** where identical inputs strictly produce identical mathematical truths. An integrated **Grounded AI Reasoning Copilot** interprets these calculations, answers complex strategic inquiries in both **English and Kannada**, and validates all generative responses against an immutable Evidence Graph to guarantee zero hallucinations.
+Every diagnostic score, milestone projection, and government scheme band match is computed by **deterministic business engines** where identical inputs produce identical outputs. An integrated **Grounded AI Reasoning Copilot** interprets these calculations in **English and Kannada** and runs numeric/evidence checks to reduce hallucination risk — it does not replace human verification or official authority rulings.
 
 ---
 
@@ -181,7 +182,7 @@ The system is partitioned into 4 distinct operational layers:
 | **Bilingual Support (EN/KN)** | Native query understanding in English and Kannada. | `question_understanding.py` with Kannada regex/intent dictionaries. | Democratizes access for regional entrepreneurs and local founders. |
 | **Numeric Consistency Audit** | Flags and corrects mathematical discrepancies. | `numeric_checker.py` and `deterministic_answer_repairer.py`. | Prevents AI hallucination in financial metrics. |
 | **One-Click PDF Export** | Generates publication-ready MSME audit PDF. | `reports_service.py` + ReportLab layout engine. | Bank- and lender-ready documentation for credit/loan applications. |
-| **Zero-Failure Failover** | Instant deterministic fallback on network failure. | `DeterministicFallbackProvider` executing sub-second rule generation. | 100% platform availability during demos or cloud outages. |
+| **Zero-Failure Failover** | Deterministic fallback on network/provider error. | `DeterministicFallbackProvider` executing rule-based generation. | Preserves core deterministic insights when an external LLM is unavailable. |
 | **Visual Intelligence Cards** | Auto-generates radar charts and milestone timelines. | `visualization_planner.py` + `chart_data_builder.py` + Tailwind UI. | Converts complex data tables into intuitive visual cards. |
 
 ---
@@ -420,7 +421,7 @@ UrsBiz is deployed on **Render Cloud** using Infrastructure-as-Code defined in `
 ## Honest System Boundaries & Limitations
 
 In the spirit of technical transparency:
-1. **Curated Scheme Catalog Size:** The scheme catalog currently contains **7 verified flagship central programs** (CGTMSE, ZED, PMEGP, RoDTEP, PLI for Textiles, SAMARTH, Udyam). It is not an exhaustive scraper of all 500+ state gazettes.
+1. **Curated Scheme Catalog Size & Freshness:** The static scheme catalog contains **7 curated central programs** (`CGTMSE`, `ZED`, `PMEGP`, `MAI`, `MUDRA Shishu`, `NSIC`, `Udyam`), each carrying official source links, scope, review date, and staleness state. Entries past their review date or unreachable during audit are labeled `stale` or `unverified` pending human re-check against the official portal. It is not an exhaustive scraper of all central/state schemes.
 2. **Grounded Synthesis Bound:** The AI Copilot's answers are strictly bounded by the completeness of the business digital twin. If a business profile omits export data, the AI will explicitly state that export metrics are missing rather than guessing.
 3. **No Financial Loan Guarantees:** UrsBiz outputs **"Profile Matches"** and **"Estimated Horizons"**; it never uses deceptive phrasing like *"You are guaranteed approval"*.
 4. **Cloud Free Tier Spin-Down:** On Render's free tier, inactive instances may experience a ~30s cold-start delay on the first request before returning to sub-second performance.

@@ -26,7 +26,7 @@ def upgrade() -> None:
     # 1. Create integration_devices table
     op.create_table(
         "integration_devices",
-        sa.Column("id", sa.BigInteger(), primary_key=True, autoincrement=True),
+        sa.Column("id", sa.BigInteger().with_variant(sa.Integer(), "sqlite"), primary_key=True, autoincrement=True),
         sa.Column(
             "business_id",
             sa.Integer(),
@@ -53,7 +53,7 @@ def upgrade() -> None:
     # 2. Create integration_device_nonces table
     op.create_table(
         "integration_device_nonces",
-        sa.Column("id", sa.BigInteger(), primary_key=True, autoincrement=True),
+        sa.Column("id", sa.BigInteger().with_variant(sa.Integer(), "sqlite"), primary_key=True, autoincrement=True),
         sa.Column(
             "device_uuid",
             sa.String(36),

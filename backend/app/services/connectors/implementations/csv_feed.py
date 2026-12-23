@@ -61,13 +61,13 @@ class CsvFeedConnector(BaseDataConnector):
 
     @property
     def operational_status(self) -> OperationalStatus:
-        return OperationalStatus.OPERATIONAL
+        return OperationalStatus.BETA
 
     @property
     def known_limitations(self) -> list[str]:
         return [
-            "Requires HTTP/HTTPS endpoint returning CSV text or direct file URL.",
-            "Maximum 50MB payload per batch.",
+            "LIVE REMOTE FETCH DISABLED (Stub Adapter): Use manual Sales CSV/XLSX upload for reconciled imports today.",
+            "Remote HTTP/HTTPS feed polling is not active in this build; map_record() supports fixture testing only.",
         ]
 
     def get_config_fields(self) -> list[ConfigFieldDefinition]:
@@ -122,7 +122,10 @@ class CsvFeedConnector(BaseDataConnector):
         ok, err = self.validate_configuration(config, credentials)
         if not ok:
             return False, err
-        return True, None
+        return (
+            False,
+            "Unsupported in current build: live remote CSV feed polling is disabled (configuration validated only; use manual Sales CSV/XLSX upload for reconciled imports).",
+        )
 
     def fetch_records(
         self,

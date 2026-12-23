@@ -98,6 +98,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try {
       await authService.logout();
     } finally {
+      if (typeof window !== "undefined") {
+        (window as unknown as { __URSBIZ_ACTIVE_BUSINESS_ID__?: number | null }).__URSBIZ_ACTIVE_BUSINESS_ID__ = null;
+        try {
+          window.localStorage.removeItem("ursbiz.assistant.userConcern");
+          window.localStorage.removeItem("ursbiz.assistant.lastUserConcern");
+        } catch {
+          // Ignore storage failures.
+        }
+        window.dispatchEvent(new CustomEvent("ursbiz:signed-out"));
+        window.dispatchEvent(
+          new CustomEvent("ursbiz:business-changed", { detail: { businessId: null } }),
+        );
+      }
       setUser(null);
       setStatus("unauthenticated");
     }

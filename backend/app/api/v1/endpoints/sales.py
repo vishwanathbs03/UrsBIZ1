@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import date
 import json
 from typing import Optional
 from fastapi import (
@@ -17,6 +18,7 @@ from fastapi import (
 )
 from sqlalchemy.orm import Session
 
+from app.core.errors import IdempotencyConflictError
 from app.middleware.auth_deps import get_current_user
 from app.models.user import User
 from app.schemas.sales import (
@@ -55,29 +57,36 @@ def _get_business_context(user: User, db: Session) -> BusinessContext:
 )
 async def preview_sales_file(
     file: UploadFile = File(..., description="Sales CSV or Excel file (max 10MB)"),
+    transaction_date_col: Optional[str] = Form(None, description="Optional chosen transaction date column for re-preview"),
+    date_format: str = Form("AUTO", description="Optional date convention (AUTO, DD/MM/YYYY, MM/DD/YYYY, YYYY-MM-DD)"),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Inspects file headers and sample rows without modifying the database."""
+    """Inspects file headers, date conventions, and sample rows without modifying the database."""
     ctx = _get_business_context(current_user, db)
     RBACService.check_permission(ctx.role, Permission.DATA_WRITE)
 
     try:
         content = await file.read()
         svc = SalesService(db)
-        return svc.preview_upload(file.filename or "unknown", content)
+        return svc.preview_upload(
+            file.filename or "unknown",
+            content,
+            transaction_date_col=transaction_date_col,
+            date_format=date_format,
+        )
     except EmptyFileError as e:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(e))
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(e))
     except OversizedFileError as e:
-        raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail=str(e))
+        raise HTTPException(status_code=status.HTTP_413_CONTENT_TOO_LARGE, detail=str(e))
     except UnsupportedFormatError as e:
         raise HTTPException(status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, detail=str(e))
     except RowLimitExceededError as e:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(e))
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(e))
     except MalformedFileError as e:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(e))
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(e))
     except Exception as e:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=f"Failed to inspect file: {e}")
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=f"Failed to inspect file: {e}")
 
 
 @router.post(
@@ -101,7 +110,7 @@ async def confirm_and_ingest_sales(
         col_mapping = ColumnMapping(**mapping_dict)
     except Exception as e:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=f"Invalid column mapping payload: {e}",
         )
 
@@ -114,17 +123,23 @@ async def confirm_and_ingest_sales(
             file_bytes=content,
             mapping=col_mapping,
             idempotency_key=idempotency_key,
+            actor_user_id=current_user.id,
+        )
+    except IdempotencyConflictError as e:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=e.safe_message,
         )
     except EmptyFileError as e:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(e))
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(e))
     except OversizedFileError as e:
-        raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail=str(e))
+        raise HTTPException(status_code=status.HTTP_413_CONTENT_TOO_LARGE, detail=str(e))
     except UnsupportedFormatError as e:
         raise HTTPException(status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, detail=str(e))
     except RowLimitExceededError as e:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(e))
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(e))
     except (MalformedFileError, ValueError) as e:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(e))
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Ingestion failed: {e}")
 
@@ -151,6 +166,8 @@ def get_sales_summary(
     summary="Get customer purchase patterns, repeat rates, and declining accounts",
 )
 def get_customer_insights(
+    start_date: Optional[date] = Query(None, description="Optional inclusive start date (YYYY-MM-DD)"),
+    end_date: Optional[date] = Query(None, description="Optional inclusive end date (YYYY-MM-DD)"),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -158,7 +175,7 @@ def get_customer_insights(
     ctx = _get_business_context(current_user, db)
     RBACService.check_permission(ctx.role, Permission.DATA_VIEW)
     svc = SalesService(db)
-    return svc.get_customer_insights(ctx.business.id)
+    return svc.get_customer_insights(ctx.business.id, start_date=start_date, end_date=end_date)
 
 
 @router.get(

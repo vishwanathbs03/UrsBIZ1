@@ -42,8 +42,8 @@ export function DashboardAssistantSpotlight({
               <Sparkles className="size-3.5 animate-pulse text-accent" aria-hidden="true" />
               Grounded AI Copilot
             </span>
-            <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-400">
-              <ShieldCheck className="size-3.5" aria-hidden="true" /> Zero Hallucinations
+            <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-600 dark:text-emerald-400">
+              <ShieldCheck className="size-3.5" aria-hidden="true" /> Grounded Calculations
             </span>
             <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
               <Languages className="size-3.5 text-cyan-400" aria-hidden="true" /> English & Kannada

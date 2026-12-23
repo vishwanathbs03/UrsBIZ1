@@ -21,10 +21,9 @@ export function Footer() {
   ];
 
   const companyLinks = [
-    { href: "/pitch-deck.html", label: "Pitch Deck" },
-    { href: "#", label: "Privacy Policy" },
-    { href: "#", label: "Terms of Service" },
-    { href: "#", label: "Security Architecture" },
+    { href: "/data-confidence", label: "Data Confidence & Sources" },
+    { href: "/metrics", label: "Metrics Dictionary" },
+    { href: "/privacy", label: "Privacy & Data Notice" },
   ];
 
   return (
@@ -39,7 +38,7 @@ export function Footer() {
             </p>
             <div className="flex items-center gap-2 text-xs font-semibold text-muted-foreground pt-1">
               <ShieldCheck className="size-4 text-emerald-500" />
-              <span>Enterprise Grounded Reasoning • Zero Data Leakage</span>
+              <span>Deterministic Rule Engines • Tenant-Scoped Access Controls</span>
             </div>
           </div>
 
@@ -88,7 +87,7 @@ export function Footer() {
             </h3>
             <LanguageSwitcher />
             <p className="text-[11px] text-muted-foreground leading-relaxed pt-2">
-              Available in English and Kannada across the entire AI reasoning pipeline.
+              English and Kannada interface; AI response quality varies by module and data coverage.
             </p>
           </div>
         </div>

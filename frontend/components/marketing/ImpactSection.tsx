@@ -1,4 +1,4 @@
-import { Building, Globe, Flame, Clock } from "lucide-react";
+import { Building, Globe, Clock } from "lucide-react";
 
 const stats = [
   {

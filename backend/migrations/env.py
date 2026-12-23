@@ -5,6 +5,7 @@ Loads the database URL from application settings and uses the SQLAlchemy
 in this milestone.
 """
 
+import logging
 import os
 from logging.config import fileConfig
 
@@ -17,7 +18,12 @@ from app.utils.database import Base, _normalize_db_url
 config = context.config
 
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    _root_logger = logging.getLogger()
+    _existing_handlers = list(_root_logger.handlers)
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
+    for _handler in _existing_handlers:
+        if _handler not in _root_logger.handlers:
+            _root_logger.addHandler(_handler)
 
 # Inject runtime DB URL from programmatic caller or settings (preferring unpooled URL for DDL/migrations).
 settings = get_settings()

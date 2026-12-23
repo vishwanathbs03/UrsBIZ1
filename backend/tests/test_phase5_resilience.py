@@ -267,16 +267,24 @@ def test_database_error_handling_standard_envelope(auth_headers):
     headers, _, _ = auth_headers
     client = TestClient(app, raise_server_exceptions=False)
 
-    # Force a database OperationalError during API request
-    with patch("app.repositories.business_repository.BusinessRepository.get_by_owner", side_effect=OperationalError("SELECT * FROM businesses", [], Exception("connection dropped"))):
-        resp = client.get("/api/v1/recommendations", headers=headers)
-        assert resp.status_code == 503
-        data = resp.json()
-        assert data["error_code"] == "DATABASE_UNAVAILABLE"
-        assert data["retryable"] is True
-        assert data["service_name"] == "database"
-        assert "SELECT" not in data["safe_message"]  # SQL query must never leak
-        assert "request_id" in data
+    # Force a database OperationalError during API requests on both recommendation routes,
+    # both of which now resolve the authorized active business via RBACService.resolve_active_business
+    # (via resolve_scoped_business_repo on /business/recommendations for non-owner RBAC parity).
+    with patch(
+        "app.services.rbac_service.RBACService.resolve_active_business",
+        side_effect=OperationalError("SELECT * FROM businesses", [], Exception("connection dropped")),
+    ) as mock_resolve:
+        for path in ("/api/v1/business/recommendations", "/api/v1/recommendations"):
+            mock_resolve.reset_mock()
+            resp = client.get(path, headers=headers)
+            assert mock_resolve.called, f"Mocked RBACService.resolve_active_business was not invoked for {path}"
+            assert resp.status_code == 503, f"Expected 503 for {path}, got {resp.status_code}"
+            data = resp.json()
+            assert data["error_code"] == "DATABASE_UNAVAILABLE"
+            assert data["retryable"] is True
+            assert data["service_name"] == "database"
+            assert "SELECT" not in data["safe_message"]  # SQL query must never leak
+            assert "request_id" in data
 
 
 # --------------------------------------------------------------------------- #

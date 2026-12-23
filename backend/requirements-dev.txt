@@ -1,0 +1,9 @@
+# Development and test-only dependencies (kept separate from production requirements.txt)
+-r requirements.txt
+pytest==9.2.0
+
+# Keep isolated verification local even if an AI provider is misconfigured.
+pytest-socket==0.7.0
+
+# Allow HTTPX client construction in SOCKS-configured developer environments.
+socksio==1.0.0

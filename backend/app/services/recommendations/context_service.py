@@ -154,6 +154,10 @@ class RecommendationContextService:
                 first_transaction_date=sales_summary.get("first_transaction_date"),
                 latest_transaction_date=sales_summary.get("latest_transaction_date"),
                 date_range_days=sales_summary.get("date_range_days", 0),
+                inclusive_calendar_days=sales_summary.get(
+                    "inclusive_calendar_days",
+                    int(sales_summary.get("date_range_days", 0) or 0) + 1,
+                ),
                 duplicate_transactions_excluded=sales_summary.get("duplicate_transactions_excluded", 0),
                 data_freshness_iso=sales_summary.get("latest_transaction_date"),
             )
@@ -165,16 +169,33 @@ class RecommendationContextService:
         # 4. Customer Analytics Context
         # ---------------------------------------------------------------------
         if customer_insights and has_sales:
+            cust_total = customer_insights.get("total_customers", 0)
+            elig_buyers = customer_insights.get("eligible_buyers", cust_total)
+            raw_repeat = customer_insights.get("repeat_rate_pct")
+            repeat_val = (
+                float(raw_repeat)
+                if (elig_buyers > 0 and raw_repeat is not None)
+                else None
+            )
             customers_ctx = CustomerAnalyticsContext(
-                total_customers=customer_insights.get("total_customers", 0),
+                total_customers=cust_total,
+                eligible_buyers=elig_buyers,
                 repeat_customers=customer_insights.get("repeat_customers", 0),
-                repeat_rate_pct=customer_insights.get("repeat_rate_pct", 0.0),
+                repeat_rate_pct=repeat_val,
+                repeat_rate_unavailable_reason=(
+                    None
+                    if repeat_val is not None
+                    else (customer_insights.get("repeat_rate_unavailable_reason") or "no_eligible_identified_buyers")
+                ),
+                order_identity_warning=customer_insights.get("order_identity_warning"),
                 average_order_value=customer_insights.get("average_order_value", 0.0),
                 top_customers_by_revenue=customer_insights.get("top_customers_by_revenue", []),
                 declining_customers=customer_insights.get("declining_customers", []),
             )
         else:
-            customers_ctx = CustomerAnalyticsContext()
+            customers_ctx = CustomerAnalyticsContext(
+                repeat_rate_unavailable_reason="no_sales_data",
+            )
 
         # ---------------------------------------------------------------------
         # 5. Product Performance Context

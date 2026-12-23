@@ -1,0 +1,31 @@
+name: Release dependency review
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  advisories:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install dependency scanner
+        run: python -m pip install pip-audit==2.9.0
+      - name: Audit backend requirements
+        run: pip-audit -r backend/requirements.txt --format=json --output=python-advisories.json
+      - name: Audit frontend lockfile
+        if: always()
+        working-directory: frontend
+        run: npm audit --package-lock-only --json > ../node-advisories.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dependency-advisories
+          path: |
+            python-advisories.json
+            node-advisories.json

@@ -4,6 +4,7 @@ import { useCallback, useMemo } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiError } from "@/services/api-client";
 import { decisionService, rulesService } from "@/services";
+import { useAuth } from "@/hooks/use-auth";
 import { queryKeys } from "@/lib/query-keys";
 import type {
   AIDecisionInsight,
@@ -92,16 +93,22 @@ export interface UseActionBoardDataResult {
 // --------------------------------------------------------------------------- //
 
 export function useRulesQuery() {
+  const { user } = useAuth();
+  const activeBusinessId = user?.active_business_id ?? null;
   return useQuery<RulesResponse>({
-    queryKey: queryKeys.rules(),
+    queryKey: queryKeys.rules(activeBusinessId),
     queryFn: () => rulesService.compute(),
+    enabled: Boolean(user),
   });
 }
 
 export function useDecisionQuery() {
+  const { user } = useAuth();
+  const activeBusinessId = user?.active_business_id ?? null;
   return useQuery<AIDecisionResponse>({
-    queryKey: queryKeys.decision(),
+    queryKey: queryKeys.decision(activeBusinessId),
     queryFn: () => decisionService.compute(),
+    enabled: Boolean(user),
     // AI Decision can legitimately 404 in the current
     // milestone. Tolerate that; surface anything else.
     retry: (failureCount, error) => {

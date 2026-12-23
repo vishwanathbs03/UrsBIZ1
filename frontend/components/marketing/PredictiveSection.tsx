@@ -32,7 +32,6 @@ export function PredictiveSection() {
                 {t("landing.predictive.currentLabel")}
               </span>
               <div className="text-3xl font-black text-foreground">{t("landing.predictive.currentValue")}</div>
-              <span className="text-[11px] text-muted-foreground">Baseline Active Run-Rate</span>
             </div>
 
             <div className="space-y-1">
@@ -40,7 +39,6 @@ export function PredictiveSection() {
                 {t("landing.predictive.projectedLabel")}
               </span>
               <div className="text-3xl font-black text-primary">{t("landing.predictive.projectedValue")}</div>
-              <span className="text-[11px] text-primary font-medium">Target with Optimized DSO</span>
             </div>
 
             <div className="space-y-1">
@@ -51,7 +49,6 @@ export function PredictiveSection() {
                 {t("landing.predictive.growthValue")}
                 <ArrowUpRight className="size-6" />
               </div>
-              <span className="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium">Model Confidence: 92%</span>
             </div>
           </div>
 

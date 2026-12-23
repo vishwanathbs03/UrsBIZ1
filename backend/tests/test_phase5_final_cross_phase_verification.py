@@ -378,12 +378,14 @@ def test_master_scenario_simulation_deterministic_math(db_session, master_busine
         repeat_customer_rate_improvement_pct=20.0,
         expense_reduction_pct=5.0,
         concentration_reduction_pct=10.0,
+        assumed_gross_margin_pct=25.0,
+        assumed_monthly_expense_inr=937500.0,
     )
     sim_res = engine.simulate_scenario(master_business, sim_req)
 
     # Monthly revenue baseline (15,000,000 / 12 = 1,250,000)
     assert sim_res.baseline_revenue == 1250000.0
     assert abs(sim_res.projected_revenue - (sim_res.baseline_revenue * 1.15)) < 0.05
-    assert sim_res.estimated_gross_profit_change > 0.0
+    assert sim_res.estimated_gross_profit_change is not None and sim_res.estimated_gross_profit_change > 0.0
     assert len(sim_res.metrics) == 4
     assert "Hypothetical mathematical projection" in sim_res.projection_disclaimer

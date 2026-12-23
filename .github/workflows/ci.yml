@@ -1,0 +1,238 @@
+name: UrsBiz CI
+
+on:
+  push:
+    branches: ["main", "dev/**"]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      run_live_ai:
+        description: "Opt-in: run live AI provider checks (disabled by default)"
+        type: boolean
+        default: false
+
+# Deployment is intentionally disabled in CI until pre-launch verification gates pass.
+permissions:
+  contents: read
+
+jobs:
+  backend-unit-tests:
+    name: Backend Isolated Unit & Isolation Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements-dev.txt
+
+      - name: Install backend test dependencies
+        run: python -m pip install -c backend/constraints-linux-py312.txt -r backend/requirements-dev.txt
+
+      - name: Set up Node for the bilingual formatter test
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install pinned formatter dependencies
+        working-directory: frontend
+        run: npm ci --ignore-scripts
+
+      - name: Check recovery, health reporting and cash calculations
+        run: |
+          python -B scripts/verification/check_reliability.py
+          python -B scripts/verification/test_reconcile_finance.py
+          python -B scripts/pilot/test_pilot_tools.py
+          python -B scripts/pilot/test_pilot_operations.py
+          python -B scripts/pilot/test_founder_report.py
+          (cd frontend && node --import tsx --test scripts/test-correction-inbox.mjs)
+          for file in deployment/scripts/*.sh; do bash -n "$file"; done
+          (cd frontend && node --import tsx --test features/dashboard/cashQuality.test.ts features/dashboard/cashSimulation.test.ts)
+
+      - name: Run isolated pytest suite (live-provider integration excluded)
+        env:
+          APP_ENV: test
+          AI_API_KEY: ""
+          JWT_SECRET_KEY: ci-isolated-secret-32-bytes-long-key
+          RATE_LIMIT_ENABLED: "false"
+        run: python -m pytest -m "not integration" --allow-hosts=127.0.0.1,localhost,::1 --allow-unix-socket -v
+
+  postgres-migrations:
+    name: PostgreSQL Schema Migration Check
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: ursbiz_ci
+          POSTGRES_PASSWORD: ursbiz_ci_password
+          POSTGRES_DB: ursbiz_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install runtime backend dependencies
+        run: python -m pip install -c backend/constraints-linux-py312.txt -r backend/requirements.txt
+
+      - name: Run Alembic upgrade head on clean PostgreSQL (and verify idempotent re-run)
+        working-directory: backend
+        env:
+          APP_ENV: test
+          DATABASE_URL: postgresql+psycopg2://ursbiz_ci:ursbiz_ci_password@localhost:5432/ursbiz_ci
+          JWT_SECRET_KEY: ci-migration-secret-32-bytes-long-key
+        run: |
+          python -m alembic -c migrations.ini upgrade head
+          python -m alembic -c migrations.ini upgrade head
+          python -m alembic -c migrations.ini current
+
+  frontend-checks:
+    name: Frontend Type-Check, Lint, and Production Build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: TypeScript type-check
+        run: npm run type-check
+
+      - name: ESLint check
+        run: npm run lint
+
+      - name: Production build
+        env:
+          NEXT_PUBLIC_API_URL: http://127.0.0.1:8001
+          BACKEND_URL: http://127.0.0.1:8001
+        run: npm run build
+
+  synthetic-browser-journey:
+    name: Synthetic Browser Journey (Offline / Placeholder AI)
+    runs-on: ubuntu-latest
+    needs: [backend-unit-tests, frontend-checks]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install backend runtime dependencies
+        run: python -m pip install -c backend/constraints-linux-py312.txt -r backend/requirements.txt
+
+      - name: Set up Node 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend & Chromium browser
+        working-directory: frontend
+        run: |
+          npm ci
+          npx playwright install chromium --with-deps
+
+      - name: Build frontend with proxy target
+        working-directory: frontend
+        env:
+          BACKEND_URL: http://127.0.0.1:8001
+          NEXT_PUBLIC_API_URL: http://127.0.0.1:8001
+        run: npm run build
+
+      - name: Boot disposable backend + frontend and run synthetic smoke journey
+        env:
+          APP_ENV: test
+          AI_API_KEY: ""
+          JWT_SECRET_KEY: ci-e2e-synthetic-secret-32-bytes-key
+          COOKIE_SECURE: "false"
+          RATE_LIMIT_ENABLED: "false"
+          BACKEND_URL: http://127.0.0.1:8001
+          NEXT_PUBLIC_API_URL: http://127.0.0.1:8001
+          E2E_BASE_URL: http://127.0.0.1:3000
+        run: |
+          TMP_DB="$(mktemp -d)/ci_e2e.db"
+          export DATABASE_URL="sqlite:///${TMP_DB}"
+          (cd backend && python -m alembic -c migrations.ini upgrade head)
+          (cd backend && python -m uvicorn app.main:app --host 127.0.0.1 --port 8001) &
+          BE_PID=$!
+          (cd frontend && npx next start -H 127.0.0.1 -p 3000) &
+          FE_PID=$!
+          trap "kill ${BE_PID} ${FE_PID} || true" EXIT
+          ready=0
+          for i in $(seq 1 60); do
+            if curl -fsS --max-time 4 -o /dev/null http://127.0.0.1:8001/api/v1/health/ready && curl -fsS --max-time 4 -o /dev/null http://127.0.0.1:3000/; then
+              ready=1
+              break
+            fi
+            sleep 1
+          done
+          [[ "$ready" == 1 ]] || { echo "Synthetic stack failed readiness"; exit 1; }
+          cd frontend
+          npx playwright test e2e/ci-synthetic-smoke.spec.ts --project=desktop-light --grep-invert "@live-ai"
+          CASH_LOCAL_E2E=1 npx playwright test e2e/cash-workspace-local.spec.ts e2e/wholesaler-journey.spec.ts
+          npx playwright test e2e/correction-pilot.spec.ts
+
+  # Separate manual/opt-in lane for live LLM provider verification; disabled by default.
+  live-provider-eval-manual:
+    name: "[MANUAL LIVE-AI] Live Provider Integration Checks (Disabled by Default)"
+    runs-on: ubuntu-latest
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_live_ai == true }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements-dev.txt
+
+      - name: Install backend test dependencies
+        run: python -m pip install -c backend/constraints-linux-py312.txt -r backend/requirements-dev.txt
+
+      - name: Run opt-in live-provider integration tests
+        env:
+          APP_ENV: test
+          JWT_SECRET_KEY: ci-live-ai-secret-32-bytes-long-key
+          AI_PROVIDER: ${{ vars.CI_AI_PROVIDER || 'openai_compatible' }}
+          AI_BASE_URL: ${{ vars.CI_AI_BASE_URL }}
+          AI_MODEL: ${{ vars.CI_AI_MODEL }}
+          AI_API_KEY: ${{ secrets.CI_AI_API_KEY }}
+        run: python -m pytest -m "integration" -v

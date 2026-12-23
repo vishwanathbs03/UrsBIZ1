@@ -26,7 +26,7 @@ import { apiClient } from "./api-client";
 
 export type BusinessRole = "Owner" | "Administrator" | "Manager" | "Analyst" | "Viewer";
 
-export type ApprovalEntityType = "DECISION" | "RECOMMENDATION" | "BUDGET" | "DISCOUNT" | "GOAL";
+export type ApprovalEntityType = "DECISION" | "RECOMMENDATION" | "BUDGET" | "DISCOUNT" | "GOAL" | "ACTION_ITEM";
 
 export type ApprovalStatus = "PENDING" | "APPROVED" | "REJECTED" | "CANCELLED";
 
