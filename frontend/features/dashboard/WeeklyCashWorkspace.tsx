@@ -571,7 +571,7 @@ export function WeeklyCashWorkspace({
         <div id="action-invoices" tabIndex={-1} className="space-y-4">
           <div className="overflow-x-auto rounded-lg border border-border">
             <table className="w-full text-left text-xs">
-              <thead className="bg-secondary/40 text-muted-foreground">
+              <thead className="hidden bg-secondary/40 text-muted-foreground sm:table-header-group">
                 <tr>
                   <th className="p-2">{kn ? "ಬಿಲ್ / ಖರೀದಿದಾರ" : "Invoice / Buyer"}</th>
                   <th className="hidden p-2 sm:table-cell">{kn ? "ದಿನಾಂಕ" : "Due"}</th>
@@ -583,12 +583,18 @@ export function WeeklyCashWorkspace({
               </thead>
               <tbody className="divide-y divide-border/50">
                 {(invoicesQ.data?.invoices ?? []).map((inv) => (
-                  <tr key={inv.id}>
-                    <td className="p-2 align-top">
-                      <div className="font-mono font-medium text-foreground whitespace-nowrap">{inv.invoice_ref}</div>
+                  <tr
+                    key={inv.id}
+                    role="row"
+                    className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-1.5 p-2.5 sm:table-row sm:p-0"
+                  >
+                    <td role="cell" className="min-w-0 sm:p-2 sm:align-top">
+                      <div className="break-words font-mono font-medium text-foreground sm:whitespace-nowrap">{inv.invoice_ref}</div>
                       {(inv.customer_name || inv.buyer_code) && (
-                        <div className="mt-0.5 break-words text-[11px] text-muted-foreground">
-                          {[inv.customer_name, inv.buyer_code].filter(Boolean).join(" · ")}
+                        <div className="mt-0.5 flex flex-wrap items-baseline gap-x-1 gap-y-0.5 break-words text-[11px] text-muted-foreground">
+                          {inv.customer_name && <span>{inv.customer_name}</span>}
+                          {inv.customer_name && inv.buyer_code && <span aria-hidden="true">·</span>}
+                          {inv.buyer_code && <span className="break-all font-mono text-[10px] sm:font-sans sm:text-[11px]">{inv.buyer_code}</span>}
                         </div>
                       )}
                       <div className="mt-0.5 text-[10px] text-muted-foreground sm:hidden">{inv.due_date}</div>
@@ -596,23 +602,34 @@ export function WeeklyCashWorkspace({
                     <td className="hidden p-2 align-top whitespace-nowrap sm:table-cell">{inv.due_date}</td>
                     <td className="hidden p-2 align-top text-right font-mono whitespace-nowrap md:table-cell">{formatInr(inv.gross_inr)}</td>
                     <td className="hidden p-2 align-top text-right font-mono whitespace-nowrap md:table-cell">{formatInr(inv.paid_inr)}</td>
-                    <td className="p-2 align-top text-right font-mono whitespace-nowrap">
-                      <div className="font-semibold text-foreground">{formatInr(inv.outstanding_inr)}</div>
-                      <div className="text-[10px] text-muted-foreground md:hidden">
-                        {formatInr(inv.paid_inr)} / {formatInr(inv.gross_inr)}
+                    <td role="cell" className="min-w-0 text-right font-mono sm:p-2 sm:align-top sm:whitespace-nowrap">
+                      <div className="whitespace-nowrap font-semibold text-foreground">{formatInr(inv.outstanding_inr)}</div>
+                      <div className="mt-0.5 flex flex-wrap justify-end gap-x-1 text-[10px] text-muted-foreground md:hidden">
+                        <span>{formatInr(inv.paid_inr)}</span>
+                        <span>/ {formatInr(inv.gross_inr)}</span>
                       </div>
                     </td>
-                    <td className="p-2 align-top">
-                      <Badge variant={["DISPUTED", "PAID_CLAIM_UNMATCHED", "RECENTLY_CORRECTED"].includes(inv.review_state) ? "destructive" : "secondary"} className="text-[10px]">
-                        {inv.review_state}
-                      </Badge>
-                      {inv.hold_reason && <div className="mt-1 break-words text-[11px] text-muted-foreground">{inv.hold_reason}</div>}
+                    <td
+                      role="cell"
+                      className="col-span-2 min-w-0 border-t border-border/40 pt-1.5 sm:col-span-1 sm:border-t-0 sm:p-2 sm:align-top"
+                    >
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 sm:block">
+                        <Badge
+                          variant={["DISPUTED", "PAID_CLAIM_UNMATCHED", "RECENTLY_CORRECTED"].includes(inv.review_state) ? "destructive" : "secondary"}
+                          className="max-w-full whitespace-normal break-words px-2 py-0.5 text-[10px] leading-tight sm:whitespace-nowrap"
+                        >
+                          {inv.review_state}
+                        </Badge>
+                        {inv.hold_reason && (
+                          <div className="min-w-0 break-words text-[11px] text-muted-foreground sm:mt-1">{inv.hold_reason}</div>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))}
                 {(invoicesQ.data?.invoices ?? []).length === 0 && (
-                  <tr>
-                    <td colSpan={6} className="p-4 text-center text-muted-foreground">
+                  <tr className="block sm:table-row">
+                    <td colSpan={6} className="block p-4 text-center text-muted-foreground sm:table-cell">
                       {kn ? "ಸಕ್ರಿಯ ವ್ಯಾಪಾರಕ್ಕೆ ಇನ್ನೂ ಯಾವುದೇ ತೆರೆದ ಬಿಲ್ ಆಮದು ಮಾಡಿಲ್ಲ." : "No open bills imported for the active business yet."}
                     </td>
                   </tr>
